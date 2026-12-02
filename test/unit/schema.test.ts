@@ -17,7 +17,7 @@ describe('migrate', () => {
         assert.equal(user_version, CURRENT_VERSION);
 
         const tables = (await db.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")).map(row => row.name);
-        assert.deepEqual(tables.sort(), ['Local', 'Media', 'Media_Tags', 'Tags']);
+        assert.deepEqual(tables.sort(), ['Local', 'Media', 'Media_Tags', 'Settings', 'Tags', 'Users']);
 
         const localColumns = (await db.all('PRAGMA table_info(Local)')).map(column => column.name);
         assert.ok(localColumns.includes('width') && localColumns.includes('height'), 'Local has width and height (migration 2)');
@@ -26,6 +26,49 @@ describe('migrate', () => {
         assert.ok(mediaColumns.includes('perceptualHash'), 'Media has perceptualHash (migration 3)');
         assert.ok(!mediaColumns.includes('tags'), 'Media.tags is replaced by the Tags table (migration 4)');
         assert.ok(!localColumns.includes('previewURL'), 'previewURL is computed, not stored (migration 5)');
+    });
+
+    it('creates the default user with no PIN, and a 64-hex jwtSecret (migration 6)', async () => {
+        const users = await db.all('SELECT username, displayName, pinHash FROM Users');
+        assert.deepEqual(users, [{ username: 'default', displayName: 'Default User', pinHash: null }]);
+        const secrets = await db.all("SELECT value FROM Settings WHERE key = 'jwtSecret'");
+        assert.equal(secrets.length, 1);
+        assert.match(secrets[0].value, /^[0-9a-f]{64}$/);
+    });
+
+    it('gives each database its own jwtSecret', async () => {
+        const other = await createTestDb();
+        try {
+            const secret = async (d) => (await d.get("SELECT value FROM Settings WHERE key = 'jwtSecret'")).value;
+            assert.notEqual(await secret(db), await secret(other));
+        } finally {
+            await other.close();
+        }
+    });
+
+    it('treats usernames case-insensitively', async () => {
+        await assert.rejects(
+            db.run("INSERT INTO Users (username, displayName, pinHash, createdAt) VALUES ('DEFAULT', 'x', NULL, 0)"),
+            /UNIQUE/
+        );
+    });
+
+    it('adds the default user and a secret to an existing database, keeping its data (5 -> 6)', async () => {
+        const old = await open({ filename: ':memory:', driver: sqlite3.Database });
+        try {
+            await migrateTo(old, 5);
+            const tables = (await old.all("SELECT name FROM sqlite_master WHERE type = 'table'")).map(row => row.name);
+            assert.ok(!tables.includes('Users') && !tables.includes('Settings'));
+            await old.run(`INSERT INTO Tags (name) VALUES ('elf')`);
+            await migrate(old);
+            assert.equal((await old.get('PRAGMA user_version')).user_version, CURRENT_VERSION);
+            const users = await old.all('SELECT id, username, displayName, pinHash FROM Users');
+            assert.deepEqual(users, [{ id: 1, username: 'default', displayName: 'Default User', pinHash: null }]);
+            assert.match((await old.get("SELECT value FROM Settings WHERE key = 'jwtSecret'")).value, /^[0-9a-f]{64}$/);
+            assert.deepEqual(await old.all('SELECT name FROM Tags'), [{ name: 'elf' }]);
+        } finally {
+            await old.close();
+        }
     });
 
     it('keeps every Local row and drops previewURL (4 -> 5)', async () => {

@@ -39,6 +39,10 @@ Compiled output lives only in `/build`, which is git-ignored and regenerated on 
 | -------- | ------ | ----------------------------------------------------------------------------------------------------- |
 | `/media` | GET    | Returns the mounted media, filtered by optional query parameters (see below).                         |
 | `/media` | *POST* | *this method doesn't actually exist, but if it did a short description of its function would go here* |
+| `/user/login` | POST | Exchanges a username and PIN for a 30-day bearer token. No token needed. |
+| `/user` | GET | Returns the current user's username, display name and whether they have a PIN. |
+| `/user` | POST | Signs up a new user. No token needed. Refused with `409` until `default` has a PIN. |
+| `/user` | PUT | Changes the current user's display name and/or PIN. |
 
 
 *Detailed usage descriptions of endpoints and their usage will go under the headers below as they are created.*
@@ -70,7 +74,29 @@ Tag names can't start with `-`, because a leading `-` means negation in the `tag
 
 #### `/collections`
 
-#### `/profile`
+#### `/user`
+
+User profiles are what collections and user data will belong to. Every database starts with one user, `default`, which has no PIN. Until someone creates another user, the server is in single-user mode: no token is needed, every request acts as `default`, and any `Authorization` header is ignored.
+
+Creating another user is refused with `409` until `default` has a PIN, so that `default` can still log in once the server has more than one user. Set it with `PUT /user`.
+
+Outside single-user mode, `GET /user` and `PUT /user` need a token in the `Authorization: Bearer <token>` header. Get one from `POST /user/login`. Tokens expire after 30 days, and there's no refresh: log in again. A missing, malformed, invalid or expired token gets `401` with `WWW-Authenticate: Bearer`.
+
+`POST /user/login` and `POST /user` need no token. Registration is open to anyone who can reach the server, so it's only suitable for local use.
+
+| Endpoint | Body | Success | Errors |
+| -------- | ---- | ------- | ------ |
+| `POST /user/login` | `{ username, pin }` | `200 { token, username, displayName }` | `400` malformed body, `401` wrong username or PIN |
+| `GET /user` | | `200 { username, displayName, hasPin }` | `401` (multi-user mode, no valid token) |
+| `POST /user` | `{ username, pin, displayName? }` | `201` with `Location: /user`, body `{ username, displayName }` | `400` invalid data, `409` username taken (ignoring case), or `default` has no PIN yet |
+| `PUT /user` | `{ displayName?, pin? }` (at least one) | `204` | `400` invalid data, `401` (multi-user mode, no valid token) |
+
+**Field rules:**
+
+- `username`: 3 to 32 characters, letters, digits, `_` and `-`. Unique ignoring case, so `Lenny_Face` and `lenny_face` clash. It can't be changed.
+- `pin`: a JSON **string** of 4 to 8 digits, so leading zeros count (`"012345"`). A JSON number gets `400`.
+- `displayName`: 1 to 64 characters after trimming, with no control characters. Defaults to the username on sign-up. `default` starts as `Default User`.
+- Unknown fields get `400`.
 
 #### `/hydrus`
 
@@ -126,7 +152,7 @@ The features below are planned to be implemented. They are listed roughly in ord
 | Thumbnails                                                              | Generate WebP thumbnails with `sharp`, cached on disk by sha256 and served statically, with on-demand generation for misses and a background job to pre-generate them. `previewURL` points at the thumbnail.                   | ✅            | [yes](specs/10-thumbnails/spec.md)         |
 | Near-match comparison                                                   | Find pairs of images whose hashes are _close_ but not equal, and let the user decide what each pair is.                                                                                                                            | ❌            | [yes](specs/near-match-duplicates/spec.md) |
 | Remote Image Loading                                                    | Load media from an external API (i.e. boorus), choose what to add to the database (and save locally).                                                                                                                              | ❌            | -                                          |
-| User profiles                                                           | Optional profile system to associate user data and collections with different users.                                                                                                                                               | ❌            | -                                          |
+| User profiles                                                           | Optional profile system to associate user data and collections with different users.                                                                                                                                               | ✅            | [yes](specs/11-user-profiles/spec.md)      |
 | Collections                                                             | Add media to a collection that is saved to the database, then expose endpoints to manage that collection.                                                                                                                          | ❌            | -                                          |
 | User Data                                                               | Set media as favorites, and collect usage data on media. Expose endpoints to allow for user data to be changed by API requests with the proper permissions.                                                                        | ❌            | -                                          |
 | [Hydrus](https://hydrusnetwork.github.io/hydrus/index.html) Integration | Uses the [Hydrus Client API]([https://hydrusnetwork.github.io/hydrus/](https://hydrusnetwork.github.io/hydrus/client_api.html)) to sync ICB's state with Hydrus and allow for changes to relevant user data to also affect Hydrus. | ❌            | -                                          |

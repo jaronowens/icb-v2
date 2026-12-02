@@ -10,6 +10,7 @@ import { PerceptualHashJob } from '../../service/perceptualHashService';
 import { createThumbnailService, ThumbnailService } from '../../service/thumbnailService';
 import { ThumbnailJob } from '../../service/thumbnailJob';
 import { FIXTURE_TAGS } from '../fixtures/tags';
+import { FIXTURE_USERS } from '../fixtures/users';
 
 /* The fixture images, served at /fixtures like a directories.json entry. See test/fixtures/README.md for what each file covers. */
 const FIXTURES_PATH: string = path.join(__dirname, '..', 'fixtures', 'images');
@@ -91,4 +92,32 @@ const insertTagLink = async (db, mediaID: number, name: string) => {
     await db.run('INSERT INTO Media_Tags (mediaID, tagID) SELECT ?, id FROM Tags WHERE name = ?', [mediaID, name]);
 }
 
-export { FIXTURES_PATH, fixtureDirectories, createTestDb, createTestApp, testThumbnailDir, deferred, tagsQuery, tagFixtures, insertTagLink };
+/* The PIN createFixtureUsers gives the default user, so the server can leave single-user mode. */
+const DEFAULT_TEST_PIN = '0000';
+
+/**
+ * Switches the app to multi-user mode with the users from fixtures/users.ts. Needs an app in single-user mode (a
+ * fresh one). Sets the default user's PIN first, which POST /user requires; sign-up needs no token, so the later
+ * users also show that it stays open once the server is in multi-user mode.
+ */
+const createFixtureUsers = async (app) => {
+    await request(app).put('/user').send({ pin: DEFAULT_TEST_PIN }).expect(204);
+    for (const { username, displayName, pin } of FIXTURE_USERS) {
+        await request(app).post('/user').send({ username, displayName, pin }).expect(201);
+    }
+}
+
+/* Logs in through POST /user/login and returns the token. `pin` defaults to the fixture user's (or the default user's). */
+const loginAs = async (app, username: string, pin?: string): Promise<string> => {
+    const known = username === 'default' ? DEFAULT_TEST_PIN : FIXTURE_USERS.find(user => user.username === username)?.pin;
+    const res = await request(app).post('/user/login').send({ username, pin: pin ?? known }).expect(200);
+    return res.body.token;
+}
+
+/* The Authorization header value for a token. */
+const bearer = (token: string): string => `Bearer ${token}`;
+
+export {
+    FIXTURES_PATH, fixtureDirectories, createTestDb, createTestApp, testThumbnailDir, deferred, tagsQuery, tagFixtures,
+    insertTagLink, DEFAULT_TEST_PIN, createFixtureUsers, loginAs, bearer,
+};

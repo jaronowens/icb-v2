@@ -12,6 +12,7 @@ import externalRouter from './routes/external';
 import mediaRouter from './routes/media';
 import statusRouter from './routes/status';
 import tagsRouter from './routes/tags';
+import userRouter from './routes/user';
 import { requireDatabase } from './routes/middleware';
 import { isValidDirectoryName, Directory } from './service/startupService';
 import { PerceptualHashJob } from './service/perceptualHashService';
@@ -38,7 +39,7 @@ type AppOptions = {
  *   so a request that arrives before the connection is open waits for it, and gets a 500 if opening failed.
  * - `directories`: the `{ name, path }` entries to serve files from, as in directories.json.
  * - `ready`: settles when startup sync finishes: resolves once the database is ready, rejects if startup fails.
- *   Until then `/media` and `/tags` answer 503 (see routes/middleware.ts), and `GET /status` reports the state.
+ *   Until then `/media`, `/tags` and `/user` answer 503 (see routes/middleware.ts), and `GET /status` reports the state.
  * - `perceptualHashing`: the background perceptual hash job (service/perceptualHashService.ts), if there is one.
  *   `GET /status` reports its progress and `POST /media` triggers it for new images. The caller starts it.
  * - `thumbnails`: the thumbnail cache (service/thumbnailService.ts). `/thumbnails` serves its folder, and makes a
@@ -108,6 +109,7 @@ function createApp({ db, directories, ready, perceptualHashing, thumbnails, thum
   app.use('/media', requireDatabase, mediaRouter);
   app.use('/status', statusRouter);
   app.use('/tags', requireDatabase, tagsRouter);
+  app.use('/user', requireDatabase, userRouter);
 
   // catch 404 and forward to error handler
   app.use((req: Request, res: Response, next: NextFunction) => {
@@ -126,6 +128,10 @@ function createApp({ db, directories, ready, perceptualHashing, thumbnails, thum
     // unexpected failures only: deliberate errors like the 503 while starting would flood the log
     if (status === 500) {
       console.error(`${req.method} ${req.originalUrl} failed:`, err);
+    }
+    // headers a deliberate error carries, like WWW-Authenticate on a 401
+    if (err.headers) {
+      res.set(err.headers);
     }
     res.status(status);
 

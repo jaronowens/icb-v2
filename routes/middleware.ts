@@ -1,5 +1,6 @@
 import createError from 'http-errors';
 import { Request, Response, NextFunction } from 'express';
+import { resolveUser } from '../service/userService';
 
 /* How long a client should wait before retrying while startup sync is still running. */
 const RETRY_AFTER_SECONDS: number = 5;
@@ -20,6 +21,15 @@ const requireDatabase = (req: Request, res: Response, next: NextFunction) => {
     next();
 };
 
+/**
+ * Resolves the caller from the Authorization header (see resolveUser in service/userService.ts) and puts it on
+ * res.locals.user, or answers 401. Use it as per-route middleware, after requireDatabase.
+ */
+const authenticate = async (req: Request, res: Response, next: NextFunction) => {
+    res.locals.user = await resolveUser(await req.app.locals.db, req.get('Authorization'));
+    next();
+};
+
 /* Parses a route parameter as a positive integer id, or throws a 400. */
 const parseId = (raw: string): number => {
     const id = Number(raw);
@@ -29,4 +39,4 @@ const parseId = (raw: string): number => {
     return id;
 };
 
-export { requireDatabase, parseId, RETRY_AFTER_SECONDS };
+export { requireDatabase, authenticate, parseId, RETRY_AFTER_SECONDS };

@@ -1,5 +1,7 @@
+import { randomBytes } from 'node:crypto';
+
 /* Schema version, stored in PRAGMA user_version. Bump it and add an entry to `migrations` to change the schema. */
-const CURRENT_VERSION: number = 5;
+const CURRENT_VERSION: number = 6;
 
 /**
  * Migration `v` takes the database from version v - 1 to version v.
@@ -62,6 +64,23 @@ const migrations: Record<number, (db) => Promise<void>> = {
     // 4 -> 5: previewURL is computed when a response is built, so the stored copy of imageURL goes (specs/10-thumbnails).
     5: async (db) => {
         await db.run('ALTER TABLE Local DROP COLUMN previewURL');
+    },
+    // 5 -> 6: user profiles (specs/11-user-profiles). Every database gets the 'default' user, which has no PIN until
+    // someone sets one, and a random secret for signing login tokens.
+    // Settings is a general key/value table; only jwtSecret lives there for now.
+    6: async (db) => {
+        await db.run(`CREATE TABLE Users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            displayName TEXT NOT NULL,
+            pinHash TEXT,
+            createdAt INTEGER NOT NULL)`);
+        await db.run(
+            'INSERT INTO Users (username, displayName, pinHash, createdAt) VALUES (?, ?, NULL, ?)',
+            ['default', 'Default User', Date.now()]
+        );
+        await db.run('CREATE TABLE Settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+        await db.run('INSERT INTO Settings (key, value) VALUES (?, ?)', ['jwtSecret', randomBytes(32).toString('hex')]);
     },
 };
 
