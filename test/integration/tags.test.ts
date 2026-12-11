@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
 import request from 'supertest';
-import { createTestApp, tagFixtures, tagsQuery } from '../helpers';
+import { createTestApp, createMultiUserApp, tagFixtures, tagsQuery, bearer } from '../helpers';
 import { FIXTURE_TAGS } from '../fixtures/tags';
 
 const sorted = (values: string[]) => [...values].sort();
@@ -268,5 +268,67 @@ describe('/tags while the database is starting', () => {
         } finally {
             await db.close();
         }
+    });
+});
+
+describe('/tags and the token', () => {
+    const unauthorized = (test: request.Test) => test.expect(401).expect('WWW-Authenticate', 'Bearer');
+
+    describe('in multi-user mode', () => {
+        let app, db, tokens: Record<string, string>;
+        before(async () => {
+            ({ app, db, tokens } = await createMultiUserApp());
+            await request(app).post('/tags/elf').set('Authorization', bearer(tokens['lenny_face'])).expect(201);
+        });
+        after(async () => { await db.close(); });
+
+        it('answers 401 without a token on every route', async () => {
+            await unauthorized(request(app).get('/tags'));
+            await unauthorized(request(app).get('/tags/elf'));
+            await unauthorized(request(app).post('/tags/new-tag'));
+            await unauthorized(request(app).put('/tags/elf').send({ name: 'elves' }));
+            await unauthorized(request(app).delete('/tags/elf'));
+        });
+
+        it('answers 401 for an invalid token', async () => {
+            await unauthorized(request(app).get('/tags').set('Authorization', 'Bearer nope'));
+            await unauthorized(request(app).delete('/tags/elf').set('Authorization', 'garbage'));
+        });
+
+        it('checks the token before the request, so a bad request without one is still a 401', async () => {
+            await unauthorized(request(app).put('/tags/elf'));
+            await unauthorized(request(app).get('/tags/-bad'));
+        });
+
+        it('changes nothing when a request is refused', async () => {
+            await unauthorized(request(app).post('/tags/sneaky'));
+            await unauthorized(request(app).put('/tags/elf').send({ name: 'renamed' }));
+            await unauthorized(request(app).delete('/tags/elf'));
+            const tags = (await request(app).get('/tags').set('Authorization', bearer(tokens['lenny_face'])).expect(200)).body;
+            assert.deepEqual(tags, ['elf']);
+        });
+
+        it('works with a token, for every route', async () => {
+            const token = bearer(tokens['screenshot-lover']);
+            assert.deepEqual((await request(app).get('/tags').set('Authorization', token).expect(200)).body, ['elf']);
+            await request(app).get('/tags/elf').set('Authorization', token).expect(200, { name: 'elf', count: 0 });
+            await request(app).post('/tags/dwarf').set('Authorization', token).expect(201);
+            await request(app).put('/tags/dwarf').set('Authorization', token).send({ name: 'dwarves' }).expect(200);
+            await request(app).delete('/tags/dwarves').set('Authorization', token).expect(204);
+        });
+    });
+
+    describe('in single-user mode', () => {
+        let app, db;
+        before(async () => { ({ app, db } = await createTestApp()); });
+        after(async () => { await db.close(); });
+
+        it('works without a token, for every route', async () => {
+            await request(app).get('/tags').expect(200, []);
+            await request(app).post('/tags/elf').expect(201);
+            await request(app).get('/tags/elf').expect(200);
+            await request(app).put('/tags/elf').send({ name: 'elves' }).expect(200);
+            await request(app).delete('/tags/elves').expect(204);
+        });
     });
 });

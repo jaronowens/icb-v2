@@ -13,6 +13,10 @@ import mediaRouter from './routes/media';
 import statusRouter from './routes/status';
 import tagsRouter from './routes/tags';
 import userRouter from './routes/user';
+import userMediaRouter from './routes/userMedia';
+import userAppsRouter from './routes/userApps';
+import appsRouter from './routes/apps';
+import searchRouter from './routes/search';
 import { requireDatabase } from './routes/middleware';
 import { isValidDirectoryName, Directory } from './service/startupService';
 import { PerceptualHashJob } from './service/perceptualHashService';
@@ -39,7 +43,7 @@ type AppOptions = {
  *   so a request that arrives before the connection is open waits for it, and gets a 500 if opening failed.
  * - `directories`: the `{ name, path }` entries to serve files from, as in directories.json.
  * - `ready`: settles when startup sync finishes: resolves once the database is ready, rejects if startup fails.
- *   Until then `/collection`, `/media`, `/tags` and `/user` answer 503 (see routes/middleware.ts), and `GET /status` reports the state.
+ *   Until then `/collection`, `/media`, `/tags`, `/user`, `/apps` and `/search` answer 503 (see routes/middleware.ts), and `GET /status` reports the state.
  * - `perceptualHashing`: the background perceptual hash job (service/perceptualHashService.ts), if there is one.
  *   `GET /status` reports its progress and `POST /media` triggers it for new images. The caller starts it.
  * - `thumbnails`: the thumbnail cache (service/thumbnailService.ts). `/thumbnails` serves its folder, and makes a
@@ -71,7 +75,10 @@ function createApp({ db, directories, ready, perceptualHashing, thumbnails, thum
   if (process.env.NODE_ENV !== 'test') {
     app.use(logger('dev'));
   }
-  app.use(express.json());
+  // 2 MB: a batch PATCH of 5,000 entries or a 64 KiB document plus overhead is over the 100 KB default.
+  // Not strict: an app document can be any JSON value, including a bare string or number. Routes that need an
+  // object or an array still check for one (parseBody and the batch parsers).
+  app.use(express.json({ limit: '2mb', strict: false }));
   app.use(express.urlencoded({ extended: false }));
   app.use(cookieParser());
   app.use(express.static(path.join(__dirname, 'public')));
@@ -109,7 +116,12 @@ function createApp({ db, directories, ready, perceptualHashing, thumbnails, thum
   app.use('/media', requireDatabase, mediaRouter);
   app.use('/status', statusRouter);
   app.use('/tags', requireDatabase, tagsRouter);
+  // /user/media and /user/apps come before /user so its routes can't shadow them
+  app.use('/user/media', requireDatabase, userMediaRouter);
+  app.use('/user/apps', requireDatabase, userAppsRouter);
   app.use('/user', requireDatabase, userRouter);
+  app.use('/apps', requireDatabase, appsRouter);
+  app.use('/search', requireDatabase, searchRouter);
 
   // catch 404 and forward to error handler
   app.use((req: Request, res: Response, next: NextFunction) => {

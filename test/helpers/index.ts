@@ -93,6 +93,27 @@ const insertTagLink = async (db, mediaID: number, name: string) => {
     await db.run('INSERT INTO Media_Tags (mediaID, tagID) SELECT ?, id FROM Tags WHERE name = ?', [mediaID, name]);
 }
 
+/* Inserts `count` Media rows straight into the database (no files) and returns their IDs. For unit tests of the services. */
+const insertTestMedia = async (db, count: number): Promise<number[]> => {
+    const ids: number[] = [];
+    for (let i = 0; i < count; i++) {
+        const { lastID } = await db.run(
+            `INSERT INTO Media (type, isMounted, imageHash) VALUES ('Local', 1, ?)`,
+            [`sha256:test-${Date.now()}-${Math.random()}-${i}`]
+        );
+        ids.push(lastID);
+    }
+    return ids;
+}
+
+/* Inserts a user straight into the database, with no PIN, and returns it as the authenticate middleware would. */
+const insertTestUser = async (db, username: string) => {
+    const { lastID } = await db.run(
+        'INSERT INTO Users (username, displayName, pinHash, createdAt) VALUES (?, ?, NULL, 0)', [username, username]
+    );
+    return { id: lastID as number, username, displayName: username, hasPin: false };
+}
+
 /* The PIN createFixtureUsers gives the default user, so the server can leave single-user mode. */
 const DEFAULT_TEST_PIN = '0000';
 
@@ -117,6 +138,21 @@ const loginAs = async (app, username: string, pin?: string): Promise<string> => 
 
 /* The Authorization header value for a token. */
 const bearer = (token: string): string => `Bearer ${token}`;
+
+/**
+ * A synced app in multi-user mode with the fixture users (createFixtureUsers) logged in. Takes the options of
+ * createTestApp. Returns what it does, plus `tokens` (by username) and `media`, the GET /media list.
+ */
+const createMultiUserApp = async (options = {}) => {
+    const { app, db, ...rest } = await createTestApp(options);
+    await createFixtureUsers(app);
+    const tokens: Record<string, string> = {};
+    for (const { username } of FIXTURE_USERS) {
+        tokens[username] = await loginAs(app, username);
+    }
+    const media: any[] = (await request(app).get('/media').set('Authorization', bearer(tokens[FIXTURE_USERS[0].username])).expect(200)).body;
+    return { app, db, ...rest, tokens, media };
+}
 
 /**
  * Creates the collections from fixtures/collections.ts, each as its owner through POST /collection. `tokens` maps a
@@ -159,5 +195,5 @@ const createFixtureCollections = async (app, tokens: Record<string, string>) => 
 
 export {
     FIXTURES_PATH, fixtureDirectories, createTestDb, createTestApp, testThumbnailDir, deferred, tagsQuery, tagFixtures,
-    insertTagLink, DEFAULT_TEST_PIN, createFixtureUsers, loginAs, bearer, createFixtureCollections,
+    insertTagLink, insertTestMedia, insertTestUser, DEFAULT_TEST_PIN, createFixtureUsers, loginAs, bearer, createMultiUserApp, createFixtureCollections,
 };

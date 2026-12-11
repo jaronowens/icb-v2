@@ -14,6 +14,15 @@ const getTagByName = async (db, name: string): Promise<TagRow | undefined> => {
     return db.get('SELECT id, name FROM Tags WHERE name = ?', [name]);
 }
 
+/* Which of these (normalized) names exist as tags: one query. Callers pass a bounded list (a tag query has at most 100 terms). */
+const getExistingTagNames = async (db, names: string[]): Promise<Set<string>> => {
+    if (names.length === 0) {
+        return new Set();
+    }
+    const rows = await db.all(`SELECT name FROM Tags WHERE name IN (${names.map(() => '?').join(', ')})`, names);
+    return new Set(rows.map(row => row.name));
+}
+
 /* How many Media rows, mounted or not, are linked to the tag. */
 const countMediaForTag = async (db, tagID: number): Promise<number> => {
     const { count } = await db.get('SELECT COUNT(*) AS count FROM Media_Tags WHERE tagID = ?', [tagID]);
@@ -62,6 +71,7 @@ export {
     TagRow,
     getAllTagNames,
     getTagByName,
+    getExistingTagNames,
     countMediaForTag,
     insertTag,
     renameTag,

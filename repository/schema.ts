@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 
 /* Schema version, stored in PRAGMA user_version. Bump it and add an entry to `migrations` to change the schema. */
-const CURRENT_VERSION: number = 7;
+const CURRENT_VERSION: number = 8;
 
 /**
  * Migration `v` takes the database from version v - 1 to version v.
@@ -107,6 +107,69 @@ const migrations: Record<number, (db) => Promise<void>> = {
             PRIMARY KEY (collectionID, mediaID))`);
         // the primary key covers lookups by collection; this covers cleanup when a Media row is deleted
         await db.run('CREATE INDEX idx_collections_media_mediaID ON Collections_Media(mediaID)');
+    },
+    // 7 -> 8: user data (specs/13-user-data). UserMedia holds the core values the server filters and sorts by.
+    // SavedSearches are named GET /media queries. UserApps, AppMediaData and AppDocuments hold JSON the apps own.
+    // A pair with no UserMedia row reads as unrated, no reaction, 0 views and 0 picks, so rows are only made on a write.
+    // The foreign keys document the links; PRAGMA foreign_keys is off, so the services remove linked rows themselves.
+    // Media.userDataID (migration 1) stays, like mediaCollectionID: nothing reads it.
+    8: async (db) => {
+        await db.run(`CREATE TABLE UserMedia (
+            userID INTEGER NOT NULL REFERENCES Users(id),
+            mediaID INTEGER NOT NULL REFERENCES Media(id),
+            rating INTEGER CHECK (rating BETWEEN 0 AND 5),
+            reaction TEXT CHECK (reaction IN ('like', 'dislike')),
+            views INTEGER NOT NULL DEFAULT 0 CHECK (views >= 0),
+            picks INTEGER NOT NULL DEFAULT 0 CHECK (picks >= 0),
+            createdAt INTEGER NOT NULL,
+            updatedAt INTEGER NOT NULL,
+            PRIMARY KEY (userID, mediaID))`);
+        // the primary key covers lookups by user; this covers cleanup when a Media row is deleted
+        await db.run('CREATE INDEX idx_usermedia_mediaID ON UserMedia(mediaID)');
+        // one per filter and sort in GET /media
+        await db.run('CREATE INDEX idx_usermedia_user_reaction ON UserMedia(userID, reaction)');
+        await db.run('CREATE INDEX idx_usermedia_user_rating ON UserMedia(userID, rating)');
+        await db.run('CREATE INDEX idx_usermedia_user_picks ON UserMedia(userID, picks)');
+        await db.run('CREATE INDEX idx_usermedia_user_views ON UserMedia(userID, views)');
+        // query is the normalized GET /media parameters as a JSON object
+        await db.run(`CREATE TABLE SavedSearches (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            userID INTEGER NOT NULL REFERENCES Users(id),
+            name TEXT NOT NULL COLLATE NOCASE,
+            description TEXT,
+            query TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            createdAt INTEGER NOT NULL,
+            updatedAt INTEGER NOT NULL,
+            UNIQUE (userID, name))`);
+        await db.run('CREATE INDEX idx_savedsearches_user_position ON SavedSearches(userID, position)');
+        // settings, data and document values are JSON text that the server doesn't interpret
+        await db.run(`CREATE TABLE UserApps (
+            userID INTEGER NOT NULL REFERENCES Users(id),
+            appID TEXT NOT NULL,
+            enabled BOOL NOT NULL DEFAULT 1,
+            position INTEGER NOT NULL,
+            settings TEXT NOT NULL DEFAULT '{}',
+            createdAt INTEGER NOT NULL,
+            updatedAt INTEGER NOT NULL,
+            PRIMARY KEY (userID, appID))`);
+        // app data doesn't need the app to be in UserApps: uninstalling keeps it
+        await db.run(`CREATE TABLE AppMediaData (
+            userID INTEGER NOT NULL REFERENCES Users(id),
+            appID TEXT NOT NULL,
+            mediaID INTEGER NOT NULL REFERENCES Media(id),
+            data TEXT NOT NULL,
+            updatedAt INTEGER NOT NULL,
+            PRIMARY KEY (userID, appID, mediaID))`);
+        await db.run('CREATE INDEX idx_appmediadata_mediaID ON AppMediaData(mediaID)');
+        await db.run(`CREATE TABLE AppDocuments (
+            userID INTEGER NOT NULL REFERENCES Users(id),
+            appID TEXT NOT NULL,
+            key TEXT NOT NULL,
+            data TEXT NOT NULL,
+            createdAt INTEGER NOT NULL,
+            updatedAt INTEGER NOT NULL,
+            PRIMARY KEY (userID, appID, key))`);
     },
 };
 

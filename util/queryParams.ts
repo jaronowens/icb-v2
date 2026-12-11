@@ -1,5 +1,6 @@
 import createError from 'http-errors';
-import { TagTerm, TagQuery, MediaSearch } from '../entity/mediaSearch';
+import { TagTerm, TagQuery, MediaSearch, MediaSort, MediaIncludes, RangeItem } from '../entity/mediaSearch';
+import { Reaction, SavedQuery } from '../entity/userData';
 import { normalizeTag } from '../service/tagService';
 import { supportedFileTypes, EXTENSION_ALIASES } from '../service/localFileService';
 
@@ -29,7 +30,14 @@ const parseJsonStringArray = (raw: unknown, name: string): string[] => {
 }
 
 const MAX_TAG_TERMS = 100;
-const SEARCH_PARAMS = ['name', 'extension', 'is_video', 'hash', 'tags', 'count'];
+// The filters and sort: what a saved search can store
+const SEARCH_PARAMS = ['name', 'extension', 'is_video', 'hash', 'tags', 'count', 'reaction', 'rating', 'picks', 'views', 'sort'];
+// How results are returned. Not stored in saved searches, since they don't change which media match
+const INCLUDE_PARAMS = ['include', 'apps'];
+const MAX_RATING = 5;
+const SORTS: MediaSort[] = ['id', 'rating', 'picks', 'views'];
+/* App IDs the server keeps for itself. `order` would clash with PUT /user/apps/order. */
+const RESERVED_APP_IDS = ['core', 'user', 'order'];
 
 /**
  * Parses one tag term: trimmed, a leading `-` means negated, the rest is normalized like a stored tag name.
@@ -124,14 +132,149 @@ const parseCount = (raw: string): number => {
     return count;
 }
 
+/* Splits a comma list. Throws a 400 for an empty item, so `a,,b`, `a,` and `,a` are all mistakes rather than quietly ignored. */
+const splitList = (raw: string, name: string): string[] => {
+    const items = raw.split(',');
+    if (items.some(item => item === '')) {
+        throw createError(400, `${name} must be a comma-separated list with no empty items`);
+    }
+    return items;
+}
+
+const unique = <T>(items: T[]): T[] => [...new Set(items)];
+
+/* reaction: a list of like, dislike and none. Items are ORed. */
+const parseReaction = (raw: string): (Reaction | 'none')[] => {
+    const items = splitList(raw, 'reaction');
+    for (const item of items) {
+        if (item !== 'like' && item !== 'dislike' && item !== 'none') {
+            throw createError(400, `reaction items must be like, dislike or none: ${JSON.stringify(item)}`);
+        }
+    }
+    return unique(items) as (Reaction | 'none')[];
+}
+
+/* A whole number from a string of digits, or a 400. `limit` is the highest value allowed (none for counters). */
+const parseWholeNumber = (raw: string, name: string, limit?: number): number => {
+    const value = /^\d+$/.test(raw) ? Number(raw) : NaN;
+    if (!Number.isSafeInteger(value)) {
+        throw createError(400, `${name}: ${JSON.stringify(raw)} is not a whole number of 0 or more`);
+    }
+    if (limit !== undefined && value > limit) {
+        throw createError(400, `${name}: ${value} is above the maximum of ${limit}`);
+    }
+    return value;
+}
+
 /**
- * Parses the GET /media query parameters (specs/09-tags). Every parameter given must be one non-empty string, and
- * unknown parameters are rejected so a typo can't quietly return everything. Throws a 400 naming the parameter.
+ * Parses a list of ranges for rating, picks or views. Items are ORed: `N`, `N-M` (inclusive), `N-` (N or more) and,
+ * where `allowNone` is set, `none`. Throws a 400 for anything else, or for min above max.
  */
-const parseMediaSearch = (query: Record<string, unknown>): MediaSearch => {
+const parseRangeList = (raw: string, name: string, allowNone: boolean, limit?: number): RangeItem[] => {
+    return splitList(raw, name).map((item): RangeItem => {
+        if (item === 'none') {
+            if (!allowNone) {
+                throw createError(400, `${name} doesn't accept "none"`);
+            }
+            return 'none';
+        }
+        const match = /^(\d+)(?:(-)(\d*))?$/.exec(item);
+        if (!match) {
+            throw createError(400, `${name} items must be N, N-M or N-${allowNone ? ' or none' : ''}: ${JSON.stringify(item)}`);
+        }
+        const min = parseWholeNumber(match[1], name, limit);
+        if (match[2] === undefined) {
+            return { min, max: min };
+        }
+        if (match[3] === '') {
+            return { min, max: null };
+        }
+        const max = parseWholeNumber(match[3], name, limit);
+        if (min > max) {
+            throw createError(400, `${name}: the minimum is above the maximum in ${JSON.stringify(item)}`);
+        }
+        return { min, max };
+    });
+}
+
+const parseSort = (raw: string): MediaSort => {
+    if (!SORTS.includes(raw as MediaSort)) {
+        throw createError(400, `sort must be one of: ${SORTS.join(', ')}`);
+    }
+    return raw as MediaSort;
+}
+
+/**
+ * Parses an app ID: lowercase letters, digits and `-`, 1 to 32 characters. Throws a 400 if it's invalid or reserved.
+ * Takes `unknown` so route params and body fields can go straight in.
+ */
+const parseAppID = (raw: unknown): string => {
+    if (typeof raw !== 'string' || !/^[a-z0-9-]{1,32}$/.test(raw)) {
+        throw createError(400, 'An app ID is 1 to 32 characters: lowercase letters, digits and -');
+    }
+    if (RESERVED_APP_IDS.includes(raw)) {
+        throw createError(400, `"${raw}" is reserved and can't be an app ID`);
+    }
+    return raw;
+}
+
+const parseInclude = (raw: string): boolean => {
+    if (raw !== 'user') {
+        throw createError(400, 'include must be user');
+    }
+    return true;
+}
+
+/* apps: `*` for every app that has data, or a comma list of app IDs. */
+const parseApps = (raw: string): string[] | '*' => {
+    if (raw === '*') {
+        return '*';
+    }
+    return unique(splitList(raw, 'apps').map(parseAppID));
+}
+
+/**
+ * Parses a comma-separated list of media (or other) IDs: positive whole numbers, each once, 1 to `max` of them.
+ * Throws a 400 otherwise. The order given is kept.
+ */
+const parseIdList = (raw: unknown, max: number): number[] => {
+    if (typeof raw !== 'string' || raw === '') {
+        throw createError(400, 'ids must be a comma-separated list of positive whole numbers');
+    }
+    const ids = splitList(raw, 'ids').map(item => {
+        const id = /^[1-9]\d*$/.test(item) ? Number(item) : NaN;
+        if (!Number.isSafeInteger(id)) {
+            throw createError(400, `ids: ${JSON.stringify(item)} is not a positive whole number`);
+        }
+        return id;
+    });
+    if (ids.length > max) {
+        throw createError(400, `ids: at most ${max} are allowed`);
+    }
+    if (new Set(ids).size !== ids.length) {
+        throw createError(400, 'ids: each id may appear only once');
+    }
+    return ids;
+}
+
+/**
+ * Parses the GET /media query parameters (specs/09-tags, specs/13-user-data). Every parameter given must be one
+ * non-empty string, and unknown parameters are rejected so a typo can't quietly return everything. Throws a 400 naming
+ * the parameter.
+ * `include` and `apps` say how to return results, not which media match, so they're only accepted with
+ * `allowIncludes`. A saved search's query passes false.
+ */
+const parseMediaSearch = (
+    query: Record<string, unknown>,
+    { allowIncludes }: { allowIncludes: boolean }
+): { search: MediaSearch, includes: MediaIncludes } => {
+    const allowed = allowIncludes ? [...SEARCH_PARAMS, ...INCLUDE_PARAMS] : SEARCH_PARAMS;
     for (const key of Object.keys(query)) {
-        if (!SEARCH_PARAMS.includes(key)) {
-            throw createError(400, `Unknown parameter: ${key}. Allowed: ${SEARCH_PARAMS.join(', ')}`);
+        if (!allowIncludes && INCLUDE_PARAMS.includes(key)) {
+            throw createError(400, `${key} isn't allowed here: it changes how results are returned, not which media match`);
+        }
+        if (!allowed.includes(key)) {
+            throw createError(400, `Unknown parameter: ${key}. Allowed: ${allowed.join(', ')}`);
         }
         // the extended query parser turns ?name[]=a or ?name=a&name=b into arrays or objects
         if (typeof query[key] !== 'string' || query[key] === '') {
@@ -160,7 +303,102 @@ const parseMediaSearch = (query: Record<string, unknown>): MediaSearch => {
     if (query.count !== undefined) {
         search.count = parseCount(query.count as string);
     }
-    return search;
+    if (query.reaction !== undefined) {
+        search.reaction = parseReaction(query.reaction as string);
+    }
+    if (query.rating !== undefined) {
+        search.rating = parseRangeList(query.rating as string, 'rating', true, MAX_RATING);
+    }
+    if (query.picks !== undefined) {
+        search.picks = parseRangeList(query.picks as string, 'picks', false);
+    }
+    if (query.views !== undefined) {
+        search.views = parseRangeList(query.views as string, 'views', false);
+    }
+    if (query.sort !== undefined) {
+        search.sort = parseSort(query.sort as string);
+    }
+    const includes: MediaIncludes = { user: false, apps: null };
+    if (query.include !== undefined) {
+        includes.user = parseInclude(query.include as string);
+    }
+    if (query.apps !== undefined) {
+        includes.apps = parseApps(query.apps as string);
+    }
+    return { search, includes };
 }
 
-export { parseJsonStringArray, parseTagQuery, parseMediaSearch };
+const serializeRange = (item: RangeItem): string => {
+    if (item === 'none') {
+        return item;
+    }
+    if (item.max === null) {
+        return `${item.min}-`;
+    }
+    return item.max === item.min ? `${item.min}` : `${item.min}-${item.max}`;
+}
+
+/**
+ * The inverse of parseMediaSearch for a saved search: the normalized query that parses back to the same `search`.
+ * Fields that aren't in `search` are left out. `tags` is the JSON array itself (negated terms keep their `-`, a group
+ * of one is a bare string), and every other value is a string. The extension is the first name in its alias group.
+ */
+const serializeMediaSearch = (search: MediaSearch): SavedQuery => {
+    const query: SavedQuery = {};
+    if (search.name !== undefined) {
+        query.name = search.name;
+    }
+    if (search.extensions !== undefined) {
+        query.extension = search.extensions[0];
+    }
+    if (search.isVideo !== undefined) {
+        query.is_video = String(search.isVideo);
+    }
+    if (search.hash !== undefined) {
+        query.hash = search.hash;
+    }
+    if (search.tags !== undefined) {
+        query.tags = search.tags.map(group => {
+            const terms = group.map(term => `${term.negated ? '-' : ''}${term.name}`);
+            return terms.length === 1 ? terms[0] : terms;
+        });
+    }
+    if (search.count !== undefined) {
+        query.count = String(search.count);
+    }
+    if (search.reaction !== undefined) {
+        query.reaction = search.reaction.join(',');
+    }
+    for (const key of ['rating', 'picks', 'views'] as const) {
+        if (search[key] !== undefined) {
+            query[key] = search[key].map(serializeRange).join(',');
+        }
+    }
+    if (search.sort !== undefined) {
+        query.sort = search.sort;
+    }
+    return query;
+}
+
+/**
+ * A saved query as the raw query parameters GET /media receives: `tags` becomes its JSON text. Other values are passed
+ * as they are, so a value of the wrong type is still rejected by parseMediaSearch.
+ */
+const savedQueryToRaw = (query: SavedQuery): Record<string, string> => {
+    const raw: Record<string, string> = {};
+    for (const [key, value] of Object.entries(query)) {
+        raw[key] = key === 'tags' && Array.isArray(value) ? JSON.stringify(value) : value as string;
+    }
+    return raw;
+}
+
+export {
+    INCLUDE_PARAMS,
+    parseJsonStringArray,
+    parseTagQuery,
+    parseMediaSearch,
+    serializeMediaSearch,
+    savedQueryToRaw,
+    parseAppID,
+    parseIdList,
+};

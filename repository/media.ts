@@ -1,4 +1,4 @@
-import { TagTerm, MediaSearch } from '../entity/mediaSearch';
+import { TagTerm, MediaSearch, MediaSort, RangeItem } from '../entity/mediaSearch';
 import { chunk } from '../util/chunk';
 
 const tableName: string = 'Media';
@@ -90,14 +90,62 @@ const tagTermClause = (term: TagTerm): string => `${term.negated ? 'NOT ' : ''}E
             SELECT 1 FROM Media_Tags JOIN Tags ON Tags.id = Media_Tags.tagID
             WHERE Media_Tags.mediaID = Media.id AND Tags.name = ?)`;
 
+/* A rating, picks or views filter as one clause over `column`, which is already COALESCEd where a missing row counts as 0. */
+const rangeClause = (column: string, item: { min: number, max: number | null }, params: unknown[]): string => {
+    if (item.max === null) {
+        params.push(item.min);
+        return `${column} >= ?`;
+    }
+    params.push(item.min, item.max);
+    return `${column} BETWEEN ? AND ?`;
+}
+
+/* A filter's items as one parenthesized OR. Media with no UserMedia row counts as unrated, no reaction, 0 picks and 0 views. */
+const rangeFilter = (column: string, items: RangeItem[], params: unknown[]): string => {
+    const clauses = items.map(item => {
+        if (item === 'none') {
+            return `${column} IS NULL`;
+        }
+        return rangeClause(column, item, params);
+    });
+    return `(${clauses.join(' OR ')})`;
+}
+
+/* Fixed ORDER BY text per sort, so nothing from the request is interpolated. Ties fall back to id ascending. */
+const ORDER_BY: Record<MediaSort, string> = {
+    id: 'Media.id',
+    // descending, with unrated last
+    rating: 'um.rating IS NULL, um.rating DESC, Media.id',
+    picks: 'COALESCE(um.picks, 0) DESC, Media.id',
+    views: 'COALESCE(um.views, 0) DESC, Media.id',
+};
+
 /**
  * Returns one entry per mounted Media row that matches every filter in `search`, using its representative Local file
- * for names and URLs, ordered by id. With no filters it returns every mounted row.
+ * for names and URLs, ordered by `search.sort` (id by default), then cut to `search.count`. With no filters it returns
+ * every mounted row.
+ * The user-data filters and sorts read the UserMedia rows of `userID`, which is then required. The join is only added
+ * when they need it, or when `withUserColumns` asks for userRating, userReaction, userViews and userPicks on each row.
  * Only fixed SQL text is interpolated: every value from `search` is bound.
  */
-const getMedia = async (db, search: MediaSearch = {}) => {
+const getMedia = async (db, search: MediaSearch = {}, userID?: number, withUserColumns: boolean = false) => {
     const where: string[] = ['Media.isMounted = 1'];
     const params: unknown[] = [];
+    const sort = search.sort ?? 'id';
+
+    const joinUser = withUserColumns || sort !== 'id'
+        || search.reaction !== undefined || search.rating !== undefined
+        || search.picks !== undefined || search.views !== undefined;
+    if (joinUser && userID === undefined) {
+        throw new Error('getMedia needs a userID for user-data filters, sorts and columns');
+    }
+    // the join's parameter comes before every WHERE parameter in the SQL text
+    const userJoin = joinUser ? 'LEFT JOIN UserMedia um ON um.mediaID = Media.id AND um.userID = ?' : '';
+    const joinParams: unknown[] = joinUser ? [userID] : [];
+    const userColumns = withUserColumns
+        ? `, um.rating AS userRating, um.reaction AS userReaction,
+               COALESCE(um.views, 0) AS userViews, COALESCE(um.picks, 0) AS userPicks`
+        : '';
 
     // name, extension and is_video match the representative file (Media.sourceID) only, not every duplicate
     // behind the row. That's documented in README.md; searching all files is a planned option.
@@ -126,6 +174,27 @@ const getMedia = async (db, search: MediaSearch = {}) => {
             return tagTermClause(term);
         }).join(' OR ')})`);
     }
+    if (search.reaction !== undefined) {
+        const reactions = search.reaction.filter(item => item !== 'none');
+        const clauses: string[] = [];
+        if (reactions.length > 0) {
+            clauses.push(`um.reaction IN (${reactions.map(() => '?').join(', ')})`);
+            params.push(...reactions);
+        }
+        if (search.reaction.includes('none')) {
+            clauses.push('um.reaction IS NULL');
+        }
+        where.push(`(${clauses.join(' OR ')})`);
+    }
+    if (search.rating !== undefined) {
+        where.push(rangeFilter('um.rating', search.rating, params));
+    }
+    if (search.picks !== undefined) {
+        where.push(rangeFilter('COALESCE(um.picks, 0)', search.picks, params));
+    }
+    if (search.views !== undefined) {
+        where.push(rangeFilter('COALESCE(um.views, 0)', search.views, params));
+    }
 
     let limit = '';
     if (search.count !== undefined) {
@@ -136,13 +205,14 @@ const getMedia = async (db, search: MediaSearch = {}) => {
     return db.all(`
         SELECT Media.id AS id, Media.imageHash, ${TAGS_COLUMN},
                Local.name, Local.extension, Local.is_video, Local.imageURL, Local.source,
-               Local.width, Local.height
+               Local.width, Local.height${userColumns}
         FROM ${tableName}
         JOIN Local ON Local.id = Media.sourceID
+        ${userJoin}
         WHERE ${where.join('\n          AND ')}
-        ORDER BY Media.id
+        ORDER BY ${ORDER_BY[sort]}
         ${limit};
-    `, params);
+    `, [...joinParams, ...params]);
 }
 
 const synchronizeMedia = async (db, reset: boolean = true) => {

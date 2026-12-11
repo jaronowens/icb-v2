@@ -396,6 +396,9 @@ export {
     reorderCollections,
     deleteCollection,
     pickDefaultName,
+    parseName,
+    parseDescription,
+    parseID,
     parseTags,
     selectThumbnails,
 };

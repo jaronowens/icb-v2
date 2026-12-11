@@ -9,10 +9,13 @@ import { initializeLocalNode, isValidFile, getFileExtension, BASE_URL } from "./
 import { hashLocalNodes } from "./hashService";
 import { measureLocalNodes } from "./dimensionService";
 import { withTransaction } from "../util/transaction";
-import { parseJsonStringArray, parseMediaSearch } from "../util/queryParams";
+import { parseJsonStringArray, parseMediaSearch, INCLUDE_PARAMS } from "../util/queryParams";
 import { setMediaTags } from "./tagService";
 import { Directory } from "./startupService";
 import { previewURL } from "./thumbnailSettings";
+import { getUserMedia } from "./userMediaService";
+import { getAppMediaDataForApps } from "../repository/apps";
+import { CurrentUser } from "../entity/user";
 
 /* A row from getMedia or getMediaById as a GET /media entry. Keeps the key order GET /media has always had. */
 const toMediaNode = (row): MediaNode => ({
@@ -46,13 +49,37 @@ const unmountedNode = (row): MediaNode => ({
 });
 
 /**
- * GET /media: the mounted media matching the query parameters in `rawQuery` (see parseMediaSearch), ordered by id.
- * Throws a 400 for a malformed query, and a 404 for a hash that no mounted Media row has. A hash that exists but is
- * ruled out by another filter gives [].
+ * Adds `apps` to each of `nodes` for include `apps=`: the caller's AppMediaData in one bulk query (chunked by media ID),
+ * not one per node. For a listed set every listed app appears, as {} where the node has no data; for '*' only the
+ * apps that have data for the node appear.
  */
-const searchMediaNodes = async (db, rawQuery: Record<string, unknown>): Promise<MediaNode[]> => {
-    const search = parseMediaSearch(rawQuery);
-    const rows = await getMedia(db, search);
+const attachApps = async (db, user: CurrentUser, nodes: { id: number, apps?: Record<string, unknown> }[], apps: string[] | '*'): Promise<void> => {
+    const rows = await getAppMediaDataForApps(db, user.id, apps === '*' ? null : apps, nodes.map(node => node.id));
+    const byMedia = new Map<number, Record<string, unknown>>();
+    for (const node of nodes) {
+        const entry: Record<string, unknown> = {};
+        if (apps !== '*') {
+            apps.forEach(appID => { entry[appID] = {}; });
+        }
+        byMedia.set(node.id, entry);
+    }
+    for (const row of rows) {
+        byMedia.get(row.mediaID)[row.appID] = JSON.parse(row.data);
+    }
+    for (const node of nodes) {
+        node.apps = byMedia.get(node.id);
+    }
+}
+
+/**
+ * GET /media: the mounted media matching the query parameters in `rawQuery` (see parseMediaSearch), in the order of
+ * `sort` (id by default). `include=user` adds the caller's rating, reaction, views and picks to each node, and `apps=`
+ * adds their app data. Throws a 400 for a malformed query, and a 404 for a hash that no mounted Media row has.
+ * A hash that exists but is ruled out by another filter gives [].
+ */
+const searchMediaNodes = async (db, user: CurrentUser, rawQuery: Record<string, unknown>): Promise<MediaNode[]> => {
+    const { search, includes } = parseMediaSearch(rawQuery, { allowIncludes: true });
+    const rows = await getMedia(db, search, user.id, includes.user);
     if (search.hash !== undefined && rows.length === 0) {
         const media = await getMediaByHash(db, search.hash);
         if (!media || !media.isMounted) {
@@ -60,7 +87,17 @@ const searchMediaNodes = async (db, rawQuery: Record<string, unknown>): Promise<
         }
         return [];
     }
-    return rows.map(toMediaNode);
+    const nodes = rows.map(row => {
+        const node = toMediaNode(row);
+        if (includes.user) {
+            node.user = { rating: row.userRating, reaction: row.userReaction, views: row.userViews, picks: row.userPicks };
+        }
+        return node;
+    });
+    if (includes.apps !== null) {
+        await attachApps(db, user, nodes, includes.apps);
+    }
+    return nodes;
 }
 
 /**
@@ -75,26 +112,50 @@ const getMediaNodesByIds = async (db, ids: number[]): Promise<MediaNode[]> => {
     return ids.filter(id => byID.has(id)).map(id => byID.get(id));
 }
 
-/* One Media row with every file behind it, or null if there's no such row. */
-const getMediaDetail = async (db, id: number): Promise<MediaDetail | null> => {
+/**
+ * One Media row with every file behind it, or null if there's no such row. `rawQuery` takes only `include` and `apps`:
+ * `include=user` adds the caller's data and `apps=` adds their app data, as on GET /media. Anything else is a 400.
+ * Internal callers that want neither pass a null user and no query.
+ */
+const getMediaDetail = async (db, user: CurrentUser | null, id: number, rawQuery: Record<string, unknown> = {}): Promise<MediaDetail | null> => {
+    for (const key of Object.keys(rawQuery)) {
+        if (!INCLUDE_PARAMS.includes(key)) {
+            throw createError(400, `Unknown parameter: ${key}. Allowed: ${INCLUDE_PARAMS.join(', ')}`);
+        }
+    }
+    const { includes } = parseMediaSearch(rawQuery, { allowIncludes: true });
+    if ((includes.user || includes.apps !== null) && !user) {
+        throw new Error('getMediaDetail needs a user to attach user data');
+    }
+
     const row = await getMediaById(db, id);
     if (!row) {
         return null;
     }
+    let detail: MediaDetail;
     if (!row.isMounted) {
-        return { ...unmountedNode(row), isMounted: false, files: [] };
+        detail = { ...unmountedNode(row), isMounted: false, files: [] };
+    } else {
+        // each file's preview uses its own imageHash, which getLocalNodesForMedia selects only for this
+        const files: MediaFile[] = (await getLocalNodesForMedia(db, id)).map(file => ({
+            id: file.id,
+            name: file.name,
+            extension: file.extension,
+            is_video: !!file.is_video,
+            imageURL: file.imageURL,
+            previewURL: previewURL(file.imageURL, file.imageHash, file.extension),
+            source: file.source
+        }));
+        detail = { ...toMediaNode(row), isMounted: true, files };
     }
-    // each file's preview uses its own imageHash, which getLocalNodesForMedia selects only for this
-    const files: MediaFile[] = (await getLocalNodesForMedia(db, id)).map(file => ({
-        id: file.id,
-        name: file.name,
-        extension: file.extension,
-        is_video: !!file.is_video,
-        imageURL: file.imageURL,
-        previewURL: previewURL(file.imageURL, file.imageHash, file.extension),
-        source: file.source
-    }));
-    return { ...toMediaNode(row), isMounted: true, files };
+    if (includes.user) {
+        const [data] = await getUserMedia(db, user, [id]);
+        detail.user = { rating: data.rating, reaction: data.reaction, views: data.views, picks: data.picks };
+    }
+    if (includes.apps !== null) {
+        await attachApps(db, user, [detail], includes.apps);
+    }
+    return detail;
 }
 
 const getUnmountedMediaNodes = async (db) => {
@@ -192,7 +253,7 @@ const addLocalFile = async (db, directories: Directory[], filepath: unknown): Pr
  */
 const updateMediaTags = async (db, id: number, rawTags: unknown): Promise<MediaDetail> => {
     await setMediaTags(db, id, parseJsonStringArray(rawTags, 'tags'));
-    return getMediaDetail(db, id);
+    return getMediaDetail(db, null, id);
 }
 
 export { searchMediaNodes, getMediaNodesByIds, getMediaDetail, getUnmountedMediaNodes, addLocalFile, updateMediaTags };

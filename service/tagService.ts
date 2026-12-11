@@ -6,6 +6,7 @@ import {
 } from '../repository/tags';
 import { mediaExists } from '../repository/media';
 import { withTransaction } from '../util/transaction';
+import { renameTagInSavedSearches } from './savedSearchService';
 
 /**
  * The form every tag is stored and looked up in: trimmed, inner whitespace collapsed to one space, lowercased.
@@ -72,7 +73,8 @@ const createTag = async (db, rawName: unknown): Promise<{ tag: TagRef, created: 
 
 /**
  * Renames a tag. If another tag already has the new name, the two merge: every Media row linked to the old tag
- * is linked to the existing one instead, and the old tag is deleted. Returns the tag the links end up on.
+ * is linked to the existing one instead, and the old tag is deleted. Saved searches that use the old name follow it.
+ * Returns the tag the links end up on.
  */
 const renameOrMergeTag = async (db, rawName: unknown, rawNewName: unknown): Promise<TagRef> => {
     const name = normalizeTag(rawName);
@@ -91,6 +93,8 @@ const renameOrMergeTag = async (db, rawName: unknown, rawNewName: unknown): Prom
             } else {
                 await renameTag(db, tag.id, newName);
             }
+            // in the same transaction, so saved searches never name a tag that the rename or merge removed
+            await renameTagInSavedSearches(db, tag.name, newName);
         }
         return tagRef(newName);
     });

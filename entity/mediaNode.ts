@@ -1,3 +1,5 @@
+import { UserMediaData } from './userData';
+
 /* An entry in GET /media. For unmounted media, every field that comes from its Local file is null. */
 interface MediaNode {
     id: number;
@@ -11,7 +13,12 @@ interface MediaNode {
     imageURL: string;
     imageHash: string;
     previewURL: string; // a thumbnail for jpg/jpeg/png/webp, otherwise the same as imageURL. null for unmounted media
+    user?: UserMediaValues; // with include=user: the caller's data for this media
+    apps?: Record<string, Record<string, unknown>>; // with apps=: the caller's app data, by app ID
 }
+
+/* The caller's core data for one media node, as include=user returns it. */
+type UserMediaValues = Pick<UserMediaData, 'rating' | 'reaction' | 'views' | 'picks'>;
 
 /* One Local file behind a Media row. */
 interface MediaFile {

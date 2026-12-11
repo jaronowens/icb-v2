@@ -74,7 +74,7 @@ describe('/collection in multi-user mode', () => {
         for (const { username } of FIXTURE_USERS) {
             tokens[username] = await loginAs(app, username);
         }
-        const res = await request(app).get('/media').expect(200);
+        const res = await request(app).get('/media').set('Authorization', bearer(tokens[FIXTURE_USERS[0].username])).expect(200);
         mediaIDs = Object.fromEntries(res.body.map(entry => [entry.name, entry.id]));
         // scene-a.png and its copy are one Media row; GET /media lists it under one of the two names
         mediaIDs['scene-a.png'] = mediaIDs['scene-a.png'] ?? mediaIDs['scene-a-copy.png'];
@@ -163,7 +163,7 @@ describe('/collection in multi-user mode', () => {
             assert.equal(res.body.mediaCount, 4);
             assert.deepEqual(res.body.media.map(node => node.id), order);
             // the nodes are the same ones GET /media returns
-            const all = (await request(app).get('/media').expect(200)).body;
+            const all = (await request(app).get('/media').set('Authorization', bearer(token)).expect(200)).body;
             for (const node of res.body.media) {
                 assert.deepEqual(node, all.find(entry => entry.id === node.id));
             }

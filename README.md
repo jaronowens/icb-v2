@@ -49,6 +49,27 @@ Compiled output lives only in `/build`, which is git-ignored and regenerated on 
 | `/collection/:id` | PUT | Partially updates a collection the current user owns. Someone else's public collection gives `403`. |
 | `/collection/order` | PUT | Sets the order of the current user's collections. Returns `204`. |
 | `/collection/:id` | DELETE | Deletes a collection the current user owns. Returns `204`. |
+| `/user/media/:mediaID` | GET | Returns the current user's rating, reaction, views and picks for one media node. |
+| `/user/media` | GET | Bulk read of the same data with `?ids=1,2,3`. |
+| `/user/media` | PATCH | Applies a batch of rating, reaction and counter changes. All or nothing. |
+| `/user/apps` | GET | Lists the current user's installed apps, in their order. |
+| `/user/apps/:appID` | PUT | Installs an app or updates its `enabled` flag and `settings`. |
+| `/user/apps/order` | PUT | Sets the order of the current user's installed apps. Returns `204`. |
+| `/user/apps/:appID` | DELETE | Uninstalls an app. Keeps its data unless `?purge=true`. |
+| `/apps/:appID/media/:mediaID` | GET | Returns one app's data object for one media node (`{}` if none). |
+| `/apps/:appID/media` | GET | Bulk read with `?ids=`, or a paged list of all the app's media data. |
+| `/apps/:appID/media` | PATCH | Applies a batch of `set` and `inc` changes to app data. All or nothing. |
+| `/apps/:appID/documents` | GET | Lists document keys, optionally filtered with `?prefix=`. |
+| `/apps/:appID/documents/*key` | GET | Returns one app document. |
+| `/apps/:appID/documents/*key` | PUT | Creates or replaces one app document. |
+| `/apps/:appID/documents/*key` | DELETE | Deletes one app document. Returns `204`. |
+| `/search` | GET | Lists the current user's saved searches, in order. |
+| `/search/:id` | GET | Returns one saved search. |
+| `/search` | POST | Creates a saved search. Returns `201`. |
+| `/search/:id` | PUT | Partially updates a saved search. |
+| `/search/order` | PUT | Sets the order of the current user's saved searches. Returns `204`. |
+| `/search/:id` | DELETE | Deletes a saved search. Returns `204`. |
+| `/search/:id/media` | GET | Runs a saved search. Accepts the same query as `GET /media`, which overrides the saved values. |
 
 
 *Detailed usage descriptions of endpoints and their usage will go under the headers below as they are created.*
@@ -63,7 +84,37 @@ Compiled output lives only in `/build`, which is git-ignored and regenerated on 
 | `is_video`  | `true` for videos, `false` for images. |
 | `hash`      | A sha256 hash, as `sha256:<64 hex>` or just `<64 hex>`, case-insensitive. Returns an array. Gets `404` if no mounted media has that hash. |
 | `tags`      | A JSON array, URL-encoded. Items are ANDed; an inner array is an OR group. A leading `-` negates a tag. `[]` applies no tag filter. Up to 100 terms. |
-| `count`     | A positive integer: return at most this many items, lowest ids first. |
+| `count`     | A positive integer: return at most this many items. Applied after sorting. |
+| `reaction`  | Comma list of `like`, `dislike` or `none`. Items are ORed. Media with no reaction counts as `none`. |
+| `rating`    | Comma list of `N` (exact), `N-M` (range), `N-` (at least N) or `none` (unrated), with N and M from 0 to 5. Items are ORed. |
+| `picks`     | Comma list of `N`, `N-M` or `N-`, where each is a whole number of 0 or more. Items are ORed. |
+| `views`     | Same format as `picks`. |
+| `sort`      | `id` (the default, ascending), `rating`, `picks` or `views`. The last three sort descending, with unrated media last for `rating`. Ties are broken by id, ascending. |
+| `include`   | `user` adds a `user` object to each item: `{ rating, reaction, views, picks }`. |
+| `apps`      | A comma list of app IDs, for example `session,trueskill`. Adds an `apps` object with each app's data for that media, as `{}` if it has none. `*` adds every app that has data for that media. |
+
+The `reaction`, `rating`, `picks`, `views` and `sort` parameters use the caller's own user data. Media the user has no data for counts as unrated, with no reaction, 0 views and 0 picks. Different parameters combine with AND. Items within one comma list are ORed.
+
+For example, to get the top 20 liked or unrated media by picks:
+
+```
+GET /media?reaction=like,none&sort=picks&count=20
+```
+
+`include` and `apps` work on `GET /media` and `GET /media/:id`, and can be combined:
+
+```
+GET /media?include=user&apps=session,trueskill
+```
+
+Each item then looks like this, with the `user` and `apps` objects added to the usual fields:
+
+```json
+{ "id": 7, "...": "...", "user": { "rating": 4, "reaction": "like", "views": 12, "picks": 3 },
+  "apps": { "session": { "viewed": 12, "liked": 3 }, "trueskill": {} } }
+```
+
+**Authentication:** every `/media` route needs a token in the `Authorization: Bearer <token>` header in multi-user mode, including `GET /media/:id`, `POST`, `PUT` and `DELETE`. In single-user mode no token is needed. Image files (`/<directory name>/...`) and `/thumbnails` stay open, because `<img>` tags can't send a token. A missing, malformed, invalid or expired token gets `401`.
 
 For example, the tags filter `["elf",["sfw","-nsfw"]]` (elf AND (sfw OR NOT nsfw)) is written in the URL as:
 
@@ -75,6 +126,8 @@ GET /media?tags=%5B%22elf%22%2C%5B%22sfw%22%2C%22-nsfw%22%5D%5D   (URL-encoded, 
 **Note:** `name`, `extension` and `is_video` only match each item's *representative* file: the lowest-id file with that image hash, whose fields `GET /media` returns. When identical files share one Media node (say `scene-a.png` and `scene-a-copy.png`), searching for the other file's name or extension won't find the item. Which file is the representative depends on the order files were first indexed, so this can differ between machines. Use `GET /media/:id` to see every file behind an item. An option to search across all of an item's files is planned.
 
 #### `/tags`
+
+Every `/tags` route needs a token in multi-user mode, the same as `/media`. In single-user mode no token is needed.
 
 Tag names can't start with `-`, because a leading `-` means negation in the `tags` parameter of `/media`. Creating or renaming a tag to a name that starts with `-` (through `/tags` or `/media/:id`) gets `400`.
 
@@ -140,7 +193,7 @@ curl -X PUT http://localhost:<port>/collection/order \
   -d '{"order":[3,1,2]}'
 ```
 
-**Note:** `DELETE /media` isn't implemented yet. When it is, deleting a media node must also remove it from every collection and clear any `coverMediaID` that points at it.
+**Note:** `DELETE /media` isn't implemented yet. When it is, deleting a media node must also remove it from every collection and clear any `coverMediaID` that points at it. It must also call `deleteUserDataForMedia(db, mediaID)` (in `service/userMediaService.ts`), which removes that media's `UserMedia` and `AppMediaData` rows. Until then, nothing calls it.
 
 #### `/user`
 
@@ -165,6 +218,144 @@ Outside single-user mode, `GET /user` and `PUT /user` need a token in the `Autho
 - `pin`: a JSON **string** of 4 to 8 digits, so leading zeros count (`"012345"`). A JSON number gets `400`.
 - `displayName`: 1 to 64 characters after trimming, with no control characters. Defaults to the username on sign-up. `default` starts as `Default User`.
 - Unknown fields get `400`.
+
+#### `/user/media`
+
+Core user data is what the server filters and sorts on: a rating (0 to 5), a reaction (`like` or `dislike`), and the `views` and `picks` counters, per user and media node. Media with no row counts as unrated, with no reaction and 0 views and 0 picks. Every route needs a token in multi-user mode (see [`/collection`](#collection) for how tokens work).
+
+| Endpoint | Body | Success | Errors |
+| -------- | ---- | ------- | ------ |
+| `GET /user/media/:mediaID` | | `200` one item | `400` bad ID, `401`, `404` no such media |
+| `GET /user/media?ids=1,2,3` | | `200` array of items, in the order asked | `400` bad or unknown ID, more than 5,000 IDs, `401` |
+| `PATCH /user/media` | a bare JSON array of `{ mediaID, rating?, reaction?, inc?: { views?, picks? } }` | `200` array of the updated items | `400` invalid entries, `401` |
+
+Each item looks like this:
+
+```json
+{ "mediaID": 7, "rating": 4, "reaction": "like", "views": 13, "picks": 3 }
+```
+
+**Field rules:**
+
+- `rating`: a whole number from 0 to 5, or `null` to clear it. Omitting it leaves it unchanged.
+- `reaction`: `like`, `dislike`, or `null` to clear it. Omitting it leaves it unchanged.
+- `inc.views` and `inc.picks`: whole numbers from 1 to 10,000 per entry, added to the stored value. The counters can only change through `inc`.
+- Each media ID can appear once per batch, and a batch can have at most 5,000 entries. Unknown keys give `400`.
+- Every entry is checked before anything is written. If any entry is bad, nothing is saved, and the `400`'s `error` message ends with a JSON list of up to 20 bad entries as `{ index, mediaID, error }`. Media IDs must name an existing media node, mounted or not.
+
+**Example:**
+
+```
+curl -X PATCH http://localhost:<port>/user/media \
+  -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+  -d '[{"mediaID":7,"rating":4,"reaction":"like","inc":{"views":1}},{"mediaID":9,"reaction":null}]'
+```
+
+#### `/user/apps`
+
+Apps are programs a user installs. An app stores its own data under its `appID` (see [`/apps/:appID`](#appsappid)), and the server doesn't interpret that data. Installing an app doesn't create any data. Uninstalling keeps the data unless it's purged.
+
+App IDs are 1 to 32 characters of lowercase letters, digits and `-`. `core`, `user` and `order` are reserved, and an invalid or reserved ID gets `400`.
+
+| Endpoint | Body | Success | Errors |
+| -------- | ---- | ------- | ------ |
+| `GET /user/apps` | | `200` array of installed apps, in order | `401` |
+| `PUT /user/apps/:appID` | `{ enabled?, settings? }` | `201` with `Location: /user/apps/<appID>` and the app if new, `200` if updated | `400` invalid body or unknown field, `401`, `413` settings over 64 KiB |
+| `PUT /user/apps/order` | `{ order: [appIDs] }` | `204` | `400` not exactly the user's installed apps (missing, extra or repeated), `401` |
+| `DELETE /user/apps/:appID` | | `204` | `400` bad ID, `401`, `404` not installed |
+
+A new app starts enabled, with empty settings, at the end of the list. `settings` must be a JSON object and is replaced whole on each `PUT`. `DELETE ...?purge=true` also deletes all of that user's data for the app, and returns `204` even if the app isn't installed.
+
+Each installed app looks like this:
+
+```json
+{ "appID": "session", "enabled": true, "settings": { "timeLimit": [300, 600] },
+  "createdAt": 1765400000000, "updatedAt": 1765400000000 }
+```
+
+**Example:**
+
+```
+curl -X PUT http://localhost:<port>/user/apps/session \
+  -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+  -d '{"settings":{"timeLimit":[300,600]}}'
+```
+
+#### `/apps/:appID`
+
+App data is stored per user, app and media node, and per user, app and document key. The server stores it as JSON and doesn't read it, except for the rules below. Every route needs a token in multi-user mode.
+
+- **Media data:** one JSON object per media node. Each object is limited to 64 KiB. Its top-level keys can't start with `$` (kept for future operators) or be `__proto__`. The same rules apply to app settings.
+- **Documents:** any JSON value, stored under a key. Each document is limited to 64 KiB. Keys are 1 to 128 characters of lowercase letters, digits, `_`, `.`, `/` and `-`, with no leading or trailing `/`, no empty segments, and no `.` or `..` segments.
+
+| Endpoint | Body | Success | Errors |
+| -------- | ---- | ------- | ------ |
+| `GET /apps/:appID/media/:mediaID` | | `200` the app's object for that media, `{}` if none | `400` bad ID, `401` |
+| `GET /apps/:appID/media?ids=1,2,3` | | `200 { "<mediaID>": {...} }`, with `{}` for IDs that have no data | `400` bad or unknown ID, more than 5,000 IDs, `ids` combined with `limit` or `after`, `401` |
+| `GET /apps/:appID/media` | | `200 { items, next }`, in pages ordered by media ID | `400` bad `limit` or `after`, `401` |
+| `PATCH /apps/:appID/media` | a bare JSON array of `{ mediaID, set?, inc? }` | `200 { "<mediaID>": {...} }` with the updated objects | `400` invalid entries, `401`, `413` an object over 64 KiB |
+| `GET /apps/:appID/documents?prefix=` | | `200` array of `{ key, updatedAt }`, sorted by key | `400` bad prefix, `401` |
+| `GET /apps/:appID/documents/*key` | | `200 { key, data, createdAt, updatedAt }` | `401`, `404` missing |
+| `PUT /apps/:appID/documents/*key` | any JSON value, stored as `data` | `201` if new, `200` if updated, with the document | `400` bad key, `401`, `413` over 64 KiB |
+| `DELETE /apps/:appID/documents/*key` | | `204` | `401`, `404` missing |
+
+**Paging:** `GET /apps/:appID/media` without `ids` returns up to `limit` items (default 500, maximum 5,000), ordered by media ID. Pass the returned `next` as `after` to get the next page. `next` is `null` on the last page.
+
+```json
+{ "items": { "7": { "viewed": 3 }, "9": { "viewed": 1, "liked": 1 } }, "next": 9 }
+```
+
+**Batch writes:** `PATCH /apps/:appID/media` takes a bare JSON array of `{ mediaID, set?, inc? }`. `set` replaces the given top-level keys. `inc` adds to existing numeric values, and can be negative. The same key can't be in both `set` and `inc` in one entry. Batches have at most 5,000 entries and the same all-or-nothing rules as [`PATCH /user/media`](#usermedia). Each entry is applied in order inside one transaction.
+
+**Example:**
+
+```
+curl -X PATCH http://localhost:<port>/apps/session/media \
+  -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+  -d '[{"mediaID":7,"inc":{"viewed":1}},{"mediaID":9,"set":{"liked":true}}]'
+```
+
+#### `/search`
+
+A saved search is a named query, owned by a user, that can be run again later. The route is singular, like `/collection`. Every route needs a token in multi-user mode. A search that belongs to someone else gets `404`, the same as one that doesn't exist.
+
+The query is a JSON object. It takes the same filters as `GET /media` (`name`, `extension`, `is_video`, `hash`, `tags`, `count`, `reaction`, `rating`, `picks`, `views`) plus `sort`. `tags` is a JSON array, and every other value is a string. `include` and `apps` aren't allowed in a saved query, because they're request options. The query is normalized when it's saved, so `jpeg` becomes `jpg`, tag names are cleaned up, and an empty `tags` is dropped. `unknownTags` lists any tags in the query that no longer exist. It's worked out when the search is read, and isn't stored.
+
+| Endpoint | Body | Success | Errors |
+| -------- | ---- | ------- | ------ |
+| `GET /search` | | `200` array of saved searches, in order | `401` |
+| `GET /search/:id` | | `200` one saved search, with `unknownTags` | `400` bad ID, `401`, `404` |
+| `POST /search` | `{ name, description?, query }` | `201` with `Location: /search/<id>`, body is the saved search | `400` invalid data or unknown field, `401`, `409` name already used |
+| `PUT /search/:id` | `{ name?, description?, query? }` (at least one) | `200` the updated saved search | `400` invalid data or empty body, `401`, `404`, `409` name already used |
+| `PUT /search/order` | `{ order: [ids] }` | `204` | `400` not exactly the user's search IDs, `401` |
+| `DELETE /search/:id` | | `204` | `400` bad ID, `401`, `404` |
+| `GET /search/:id/media` | optional `GET /media` query parameters | `200`, the same as `GET /media` | `400` bad parameter, `401`, `404` |
+
+**Field rules:**
+
+- `name`: 1 to 128 characters after trimming, with no control characters. Unique for the user, ignoring case.
+- `description`: up to 2,000 characters. `null` or `""` clears it.
+- `query`: see above. `PUT` replaces the whole query.
+
+`GET /search/:id/media` runs the saved query with the request's own parameters added. A parameter on the request replaces the saved one with the same name, including `tags`. This lets you add `?include=user` or `?count=20` for one run without changing the saved search.
+
+Each saved search looks like this:
+
+```json
+{ "id": 2, "name": "Favourite elves", "description": null,
+  "query": { "tags": ["elf"], "reaction": "like", "sort": "picks" },
+  "position": 0, "createdAt": 1765400000000, "updatedAt": 1765400000000, "unknownTags": [] }
+```
+
+**Example:**
+
+```
+curl -X POST http://localhost:<port>/search \
+  -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+  -d '{"name":"Favourite elves","query":{"tags":["elf"],"reaction":"like","sort":"picks"}}'
+
+curl "http://localhost:<port>/search/2/media?count=20&include=user" -H "Authorization: Bearer <token>"
+```
 
 #### `/hydrus`
 
@@ -222,6 +413,6 @@ The features below are planned to be implemented. They are listed roughly in ord
 | Remote Image Loading                                                    | Load media from an external API (i.e. boorus), choose what to add to the database (and save locally).                                                                                                                              | ❌            | -                                          |
 | User profiles                                                           | Optional profile system to associate user data and collections with different users.                                                                                                                                               | ✅            | [yes](specs/11-user-profiles/spec.md)      |
 | Collections                                                             | Add media to a collection that is saved to the database, then expose endpoints to manage that collection.                                                                                                                          | ✅            | [yes](specs/12-collections/spec.md)        |
-| User Data                                                               | Set media as favorites, and collect usage data on media. Expose endpoints to allow for user data to be changed by API requests with the proper permissions.                                                                        | ❌            | -                                          |
+| User Data                                                               | Set media as favorites, and collect usage data on media. Expose endpoints to allow for user data to be changed by API requests with the proper permissions.                                                                        | ✅            | [yes](specs/13-user-data/spec.md)          |
 | [Hydrus](https://hydrusnetwork.github.io/hydrus/index.html) Integration | Uses the [Hydrus Client API]([https://hydrusnetwork.github.io/hydrus/](https://hydrusnetwork.github.io/hydrus/client_api.html)) to sync ICB's state with Hydrus and allow for changes to relevant user data to also affect Hydrus. | ❌            | -                                          |
 
