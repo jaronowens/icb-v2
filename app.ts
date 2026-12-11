@@ -39,7 +39,7 @@ type AppOptions = {
  *   so a request that arrives before the connection is open waits for it, and gets a 500 if opening failed.
  * - `directories`: the `{ name, path }` entries to serve files from, as in directories.json.
  * - `ready`: settles when startup sync finishes: resolves once the database is ready, rejects if startup fails.
- *   Until then `/media`, `/tags` and `/user` answer 503 (see routes/middleware.ts), and `GET /status` reports the state.
+ *   Until then `/collection`, `/media`, `/tags` and `/user` answer 503 (see routes/middleware.ts), and `GET /status` reports the state.
  * - `perceptualHashing`: the background perceptual hash job (service/perceptualHashService.ts), if there is one.
  *   `GET /status` reports its progress and `POST /media` triggers it for new images. The caller starts it.
  * - `thumbnails`: the thumbnail cache (service/thumbnailService.ts). `/thumbnails` serves its folder, and makes a
@@ -104,7 +104,7 @@ function createApp({ db, directories, ready, perceptualHashing, thumbnails, thum
 
   // Routes
   app.use('/', indexRouter);
-  app.use('/collection', collectionRouter);
+  app.use('/collection', requireDatabase, collectionRouter);
   app.use('/external', externalRouter);
   app.use('/media', requireDatabase, mediaRouter);
   app.use('/status', statusRouter);

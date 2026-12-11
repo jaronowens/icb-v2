@@ -3,7 +3,7 @@ import { stat } from 'node:fs/promises';
 import createError from 'http-errors';
 import { MediaNode, MediaFile, MediaDetail } from "../entity/mediaNode";
 import { localFileNode } from "../entity/localFileNode";
-import { getMedia, getMediaById, getUnmountedMedia, getMediaByHash, insertMedia, mountMedia } from "../repository/media";
+import { getMedia, getMediaById, getMediaRowsByIds, getUnmountedMedia, getMediaByHash, insertMedia, mountMedia } from "../repository/media";
 import { insertLocalNodes, getLocalNodesForMedia, getLocalNodeBySource, linkLocalNode } from "../repository/local";
 import { initializeLocalNode, isValidFile, getFileExtension, BASE_URL } from "./localFileService";
 import { hashLocalNodes } from "./hashService";
@@ -61,6 +61,18 @@ const searchMediaNodes = async (db, rawQuery: Record<string, unknown>): Promise<
         return [];
     }
     return rows.map(toMediaNode);
+}
+
+/**
+ * The nodes for `ids`, in the order given, unmounted rows in the unmounted shape. An id with no Media row is skipped.
+ * One lookup per chunk of ids, so collections of any size stay cheap.
+ */
+const getMediaNodesByIds = async (db, ids: number[]): Promise<MediaNode[]> => {
+    const rows = await getMediaRowsByIds(db, ids);
+    const byID = new Map<number, MediaNode>(
+        rows.map(row => [row.id, row.isMounted ? toMediaNode(row) : unmountedNode(row)])
+    );
+    return ids.filter(id => byID.has(id)).map(id => byID.get(id));
 }
 
 /* One Media row with every file behind it, or null if there's no such row. */
@@ -183,4 +195,4 @@ const updateMediaTags = async (db, id: number, rawTags: unknown): Promise<MediaD
     return getMediaDetail(db, id);
 }
 
-export { searchMediaNodes, getMediaDetail, getUnmountedMediaNodes, addLocalFile, updateMediaTags };
+export { searchMediaNodes, getMediaNodesByIds, getMediaDetail, getUnmountedMediaNodes, addLocalFile, updateMediaTags };

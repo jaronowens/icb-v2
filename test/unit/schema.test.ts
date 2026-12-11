@@ -17,7 +17,7 @@ describe('migrate', () => {
         assert.equal(user_version, CURRENT_VERSION);
 
         const tables = (await db.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")).map(row => row.name);
-        assert.deepEqual(tables.sort(), ['Local', 'Media', 'Media_Tags', 'Settings', 'Tags', 'Users']);
+        assert.deepEqual(tables.sort(), ['Collections', 'Collections_Media', 'Local', 'Media', 'Media_Tags', 'Settings', 'Tags', 'Users']);
 
         const localColumns = (await db.all('PRAGMA table_info(Local)')).map(column => column.name);
         assert.ok(localColumns.includes('width') && localColumns.includes('height'), 'Local has width and height (migration 2)');
@@ -26,6 +26,17 @@ describe('migrate', () => {
         assert.ok(mediaColumns.includes('perceptualHash'), 'Media has perceptualHash (migration 3)');
         assert.ok(!mediaColumns.includes('tags'), 'Media.tags is replaced by the Tags table (migration 4)');
         assert.ok(!localColumns.includes('previewURL'), 'previewURL is computed, not stored (migration 5)');
+    });
+
+    it('is at version 7, with the Collections tables (migration 7)', async () => {
+        assert.equal(CURRENT_VERSION, 7);
+        const columns = async (table: string) => (await db.all(`PRAGMA table_info(${table})`)).map(column => column.name);
+        assert.deepEqual(await columns('Collections'), [
+            'id', 'userID', 'name', 'description', 'coverMediaID', 'tags', 'isPublic', 'position', 'createdAt', 'updatedAt',
+        ]);
+        assert.deepEqual(await columns('Collections_Media'), ['collectionID', 'mediaID', 'position']);
+        const indexes = (await db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_collections%'")).map(row => row.name);
+        assert.deepEqual(indexes.sort(), ['idx_collections_media_mediaID', 'idx_collections_user_position']);
     });
 
     it('creates the default user with no PIN, and a 64-hex jwtSecret (migration 6)', async () => {
@@ -66,6 +77,25 @@ describe('migrate', () => {
             assert.deepEqual(users, [{ id: 1, username: 'default', displayName: 'Default User', pinHash: null }]);
             assert.match((await old.get("SELECT value FROM Settings WHERE key = 'jwtSecret'")).value, /^[0-9a-f]{64}$/);
             assert.deepEqual(await old.all('SELECT name FROM Tags'), [{ name: 'elf' }]);
+        } finally {
+            await old.close();
+        }
+    });
+
+    it('adds the Collections tables to a version 6 database, keeping its users (6 -> 7)', async () => {
+        const old = await open({ filename: ':memory:', driver: sqlite3.Database });
+        try {
+            await migrateTo(old, 6);
+            const tables = (await old.all("SELECT name FROM sqlite_master WHERE type = 'table'")).map(row => row.name);
+            assert.ok(tables.includes('Users') && !tables.includes('Collections') && !tables.includes('Collections_Media'));
+            await old.run("INSERT INTO Users (username, displayName, pinHash, createdAt) VALUES ('lenny_face', 'Lenny', 'scrypt$x', 5)");
+            const before = await old.all('SELECT * FROM Users ORDER BY id');
+            assert.equal(before.length, 2);
+            await migrate(old);
+            assert.equal((await old.get('PRAGMA user_version')).user_version, CURRENT_VERSION);
+            assert.deepEqual(await old.all('SELECT * FROM Users ORDER BY id'), before);
+            assert.equal((await old.get('SELECT COUNT(*) AS n FROM Collections')).n, 0);
+            assert.equal((await old.get('SELECT COUNT(*) AS n FROM Collections_Media')).n, 0);
         } finally {
             await old.close();
         }

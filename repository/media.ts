@@ -1,4 +1,5 @@
 import { TagTerm, MediaSearch } from '../entity/mediaSearch';
+import { chunk } from '../util/chunk';
 
 const tableName: string = 'Media';
 
@@ -172,6 +173,42 @@ const getMediaById = async (db, id: number) => {
     `, [id]);
 }
 
+/**
+ * Rows shaped like getMediaById's for each of `ids` that exists, mounted or not, in no particular order (the caller
+ * orders them). Chunked to stay under SQLite's limit on bound parameters.
+ */
+const getMediaRowsByIds = async (db, ids: number[]) => {
+    const rows = [];
+    for (const idChunk of chunk(ids)) {
+        rows.push(...await db.all(`
+            SELECT Media.id AS id, Media.imageHash, ${TAGS_COLUMN}, Media.isMounted,
+                   Local.name, Local.extension, Local.is_video, Local.imageURL, Local.source,
+                   Local.width, Local.height
+            FROM ${tableName}
+            LEFT JOIN Local ON Local.id = Media.sourceID
+            WHERE Media.id IN (${idChunk.map(() => '?').join(', ')});
+        `, idChunk));
+    }
+    return rows;
+}
+
+/**
+ * Just the fields previewURL needs, for each of `ids` that exists. Skips the tags subquery, which makes this the cheaper
+ * way to pick covers and thumbnails for many collections at once.
+ */
+const getMediaPreviewRowsByIds = async (db, ids: number[]): Promise<{ id: number, imageHash: string, isMounted: number, extension: string | null, imageURL: string | null }[]> => {
+    const rows = [];
+    for (const idChunk of chunk(ids)) {
+        rows.push(...await db.all(`
+            SELECT Media.id AS id, Media.imageHash, Media.isMounted, Local.extension, Local.imageURL
+            FROM ${tableName}
+            LEFT JOIN Local ON Local.id = Media.sourceID
+            WHERE Media.id IN (${idChunk.map(() => '?').join(', ')});
+        `, idChunk));
+    }
+    return rows;
+}
+
 /* Every unmounted Media row, with only the fields the Media row itself has. */
 const getUnmountedMedia = async (db) => {
     return db.all(`SELECT Media.id AS id, Media.imageHash, ${TAGS_COLUMN} FROM ${tableName} WHERE Media.isMounted = 0 ORDER BY Media.id`);
@@ -276,6 +313,8 @@ export {
     getMedia,
     synchronizeMedia,
     getMediaById,
+    getMediaRowsByIds,
+    getMediaPreviewRowsByIds,
     getUnmountedMedia,
     getMediaByHash,
     mediaExists,

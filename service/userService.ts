@@ -6,6 +6,7 @@ import { getSetting, setSetting } from '../repository/settings';
 import {
     DEFAULT_USERNAME, countUsers, getUserByID, getUserByUsername, insertUser, updateDisplayName, updatePinHash,
 } from '../repository/users';
+import { parseBody } from '../util/body';
 import { withTransaction } from '../util/transaction';
 import { hashPin, verifyPin } from './pinService';
 
@@ -55,19 +56,6 @@ const parseDisplayName = (raw: unknown): string => {
         throw createError(400, 'displayName can\'t contain control characters');
     }
     return name;
-}
-
-/* The body as an object. Throws a 400 for anything else (arrays and null included), or for a key not in `allowed`. */
-const parseBody = (raw: unknown, allowed: string[]): Record<string, unknown> => {
-    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-        throw createError(400, `The request body must be a JSON object with the fields: ${allowed.join(', ')}`);
-    }
-    for (const key of Object.keys(raw)) {
-        if (!allowed.includes(key)) {
-            throw createError(400, `Unknown field "${key}"; allowed fields: ${allowed.join(', ')}`);
-        }
-    }
-    return raw as Record<string, unknown>;
 }
 
 const toProfile = (user: UserRow): UserProfile => ({

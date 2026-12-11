@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 
 /* Schema version, stored in PRAGMA user_version. Bump it and add an entry to `migrations` to change the schema. */
-const CURRENT_VERSION: number = 6;
+const CURRENT_VERSION: number = 7;
 
 /**
  * Migration `v` takes the database from version v - 1 to version v.
@@ -81,6 +81,32 @@ const migrations: Record<number, (db) => Promise<void>> = {
         );
         await db.run('CREATE TABLE Settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
         await db.run('INSERT INTO Settings (key, value) VALUES (?, ?)', ['jwtSecret', randomBytes(32).toString('hex')]);
+    },
+    // 6 -> 7: collections, ordered lists of media owned by a user (specs/12-collections).
+    // Tags are a JSON array in one column, separate from the Tags table. Collections.position orders the owner's list;
+    // Collections_Media.position orders the media inside one collection.
+    // The foreign keys document the links; PRAGMA foreign_keys is off, so the collection service removes links itself.
+    // Media.mediaCollectionID (migration 1) stays: it can't be dropped without rebuilding Media, and nothing reads it.
+    7: async (db) => {
+        await db.run(`CREATE TABLE Collections (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            userID INTEGER NOT NULL REFERENCES Users(id),
+            name TEXT NOT NULL,
+            description TEXT,
+            coverMediaID INTEGER REFERENCES Media(id),
+            tags TEXT NOT NULL DEFAULT '[]',
+            isPublic BOOL NOT NULL DEFAULT 0,
+            position INTEGER NOT NULL,
+            createdAt INTEGER NOT NULL,
+            updatedAt INTEGER NOT NULL)`);
+        await db.run('CREATE INDEX idx_collections_user_position ON Collections(userID, position)');
+        await db.run(`CREATE TABLE Collections_Media (
+            collectionID INTEGER NOT NULL REFERENCES Collections(id),
+            mediaID INTEGER NOT NULL REFERENCES Media(id),
+            position INTEGER NOT NULL,
+            PRIMARY KEY (collectionID, mediaID))`);
+        // the primary key covers lookups by collection; this covers cleanup when a Media row is deleted
+        await db.run('CREATE INDEX idx_collections_media_mediaID ON Collections_Media(mediaID)');
     },
 };
 

@@ -11,6 +11,7 @@ import { createThumbnailService, ThumbnailService } from '../../service/thumbnai
 import { ThumbnailJob } from '../../service/thumbnailJob';
 import { FIXTURE_TAGS } from '../fixtures/tags';
 import { FIXTURE_USERS } from '../fixtures/users';
+import { FIXTURE_COLLECTIONS, SAME_MEDIA_FILES } from '../fixtures/collections';
 
 /* The fixture images, served at /fixtures like a directories.json entry. See test/fixtures/README.md for what each file covers. */
 const FIXTURES_PATH: string = path.join(__dirname, '..', 'fixtures', 'images');
@@ -117,7 +118,46 @@ const loginAs = async (app, username: string, pin?: string): Promise<string> => 
 /* The Authorization header value for a token. */
 const bearer = (token: string): string => `Bearer ${token}`;
 
+/**
+ * Creates the collections from fixtures/collections.ts, each as its owner through POST /collection. `tokens` maps a
+ * username to its login token (see loginAs), so the app must be in multi-user mode with the fixture users (createFixtureUsers).
+ * Needs a synced app. File names are resolved to Media IDs through GET /media, matching the `name` field (which
+ * includes the extension); the files that share a Media row resolve to it under either name.
+ * Returns the created collections (the POST responses), keyed by collection name.
+ */
+const createFixtureCollections = async (app, tokens: Record<string, string>) => {
+    const res = await request(app).get('/media').set('Authorization', bearer(Object.values(tokens)[0])).expect(200);
+    const idsByName = new Map<string, number>(res.body.map(entry => [entry.name, entry.id]));
+    for (const group of SAME_MEDIA_FILES) {
+        const id = group.map(name => idsByName.get(name)).find(id => id !== undefined);
+        group.forEach(name => idsByName.set(name, id));
+    }
+    const idOf = (file: string): number => {
+        const id = idsByName.get(file);
+        if (id === undefined) {
+            throw new Error(`Fixture file ${file} isn't in GET /media`);
+        }
+        return id;
+    };
+    const created: Record<string, any> = {};
+    for (const collection of FIXTURE_COLLECTIONS) {
+        const token = tokens[collection.owner];
+        if (!token) {
+            throw new Error(`No token for ${collection.owner}, the owner of ${collection.name}`);
+        }
+        const post = await request(app).post('/collection').set('Authorization', bearer(token)).send({
+            name: collection.name,
+            description: collection.description,
+            coverMediaID: idOf(collection.cover),
+            tags: collection.tags,
+            media: collection.media.map(idOf),
+        }).expect(201);
+        created[collection.name] = post.body;
+    }
+    return created;
+}
+
 export {
     FIXTURES_PATH, fixtureDirectories, createTestDb, createTestApp, testThumbnailDir, deferred, tagsQuery, tagFixtures,
-    insertTagLink, DEFAULT_TEST_PIN, createFixtureUsers, loginAs, bearer,
+    insertTagLink, DEFAULT_TEST_PIN, createFixtureUsers, loginAs, bearer, createFixtureCollections,
 };
