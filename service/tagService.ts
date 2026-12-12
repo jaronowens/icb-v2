@@ -6,23 +6,9 @@ import {
 } from '../repository/tags';
 import { mediaExists } from '../repository/media';
 import { withTransaction } from '../util/transaction';
+import { normalizeTag } from '../util/tags';
 import { renameTagInSavedSearches } from './savedSearchService';
 import { onTagRenamed, beforeTagMerged, beforeTagDeleted } from './rankService';
-
-/**
- * The form every tag is stored and looked up in: trimmed, inner whitespace collapsed to one space, lowercased.
- * Throws a 400 for anything that isn't a string, or is empty once normalized.
- */
-const normalizeTag = (raw: unknown): string => {
-    if (typeof raw !== 'string') {
-        throw createError(400, 'A tag must be a string');
-    }
-    const name = raw.trim().replace(/\s+/g, ' ').toLowerCase();
-    if (name === '') {
-        throw createError(400, 'A tag can\'t be empty');
-    }
-    return name;
-}
 
 /* Throws a 400 for a (normalized) name a new tag can't have: a leading "-" would read as negation in tag searches. */
 const assertAllowedTagName = (name: string): void => {
@@ -146,4 +132,4 @@ const setMediaTags = async (db, mediaID: number, rawNames: unknown[]): Promise<v
     });
 }
 
-export { normalizeTag, tagURL, listTags, getTagDetail, createTag, renameOrMergeTag, removeTag, setMediaTags };
+export { tagURL, listTags, getTagDetail, createTag, renameOrMergeTag, removeTag, setMediaTags };

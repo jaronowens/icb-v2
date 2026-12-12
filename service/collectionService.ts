@@ -16,6 +16,7 @@ import { parseBody } from '../util/body';
 import { withTransaction } from '../util/transaction';
 import { getMediaNodesByIds } from './mediaService';
 import { previewURL } from './thumbnailSettings';
+import { absoluteURL } from '../util/requestURL';
 
 const NAME_MAX_LENGTH = 128;
 const DESCRIPTION_MAX_LENGTH = 2000;
@@ -257,8 +258,8 @@ const listCollections = async (db, user: CurrentUser, query: unknown): Promise<C
     const sources = new Map<number, ThumbnailSource>(
         (await getMediaPreviewRowsByIds(db, neededIDs)).map(row => {
             // unmounted media have no preview, whatever Local row they still point at (as in unmountedNode)
-            const imageURL = row.isMounted ? row.imageURL : null;
-            return [row.id, { id: row.id, imageURL, previewURL: previewURL(imageURL, row.imageHash, row.extension) }];
+            const imagePath = row.isMounted ? row.imageURL : null;
+            return [row.id, { id: row.id, imageURL: absoluteURL(imagePath), previewURL: previewURL(imagePath, row.imageHash, row.extension) }];
         })
     );
     return rows.map(row => {

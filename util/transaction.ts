@@ -4,7 +4,7 @@ const queues = new WeakMap<object, Promise<unknown>>();
 /**
  * Runs `fn` inside BEGIN ... COMMIT, rolling back if it throws.
  * Calls on the same connection wait for each other, so concurrent requests never nest a BEGIN.
- * Startup sync opens its own transactions and isn't queued here; /media is gated until it has finished.
+ * Every transaction outside the migration runner goes through here, startup sync's included, so none can nest.
  */
 const withTransaction = <T>(db, fn: () => Promise<T>): Promise<T> => {
     const previous = queues.get(db) ?? Promise.resolve();

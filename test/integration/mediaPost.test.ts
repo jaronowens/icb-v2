@@ -44,7 +44,7 @@ describe('POST /media', () => {
         const media = (await request(app).get(`/media/${checkerID}`).expect(200)).body;
         assert.equal(media.name, 'checker-b.jpg');
         assert.deepEqual([media.width, media.height], [40, 40]);
-        assert.match(media.imageHash, /^sha256:/);
+        assert.match(media.imageHash, /^[0-9a-f]{64}$/);
         assert.equal(media.isMounted, true);
         assert.deepEqual(media.files.map(file => file.name), ['checker-b.jpg']);
         // the URL is served from the mounted directory
@@ -86,6 +86,16 @@ describe('POST /media', () => {
         await request(app).get('/media/unmounted').expect(200, []);
     });
 
+    it('accepts an uppercase extension, storing it in lowercase', async () => {
+        const filepath = await addFile('upper-case.JPG');
+        const { id } = (await post({ filepath }).expect(201)).body;
+        const media = (await request(app).get(`/media/${id}`).expect(200)).body;
+        assert.equal(media.name, 'upper-case.JPG');
+        assert.equal(media.extension, 'jpg');
+        assert.deepEqual([media.width, media.height], [36, 24]);
+        assert.match(new URL(media.previewURL).pathname, /^\/thumbnails\//);
+    });
+
     it('handles concurrent requests without nesting transactions', async () => {
         const [webp, gif] = await Promise.all([addFile('Roxanne.webp'), addFile(GIF)]);
         const [webpRes, gifRes, againRes] = await Promise.all([
@@ -105,6 +115,8 @@ describe('POST /media', () => {
             ['a filepath that is not a string', async () => ({ filepath: 5 }), /filepath is required/],
             ['a file that does not exist', async () => ({ filepath: path.join(tmp, 'missing.jpg') }), /File not found/],
             ['an unsupported file type', async () => ({ filepath: await addFile('notes.txt') }), /Unsupported file type: \.txt/],
+            ['an image that isn\'t one', async () => ({ filepath: await addFile('not-an-image.png') }), /Not a valid \.png file/],
+            ['a video that isn\'t one', async () => ({ filepath: await addFile('not-a-video.mp4') }), /Not a valid \.mp4 file/],
             ['a file outside the mounted directories', async () => ({ filepath: path.join(FIXTURES_PATH, 'checker-b.jpg') }), /directories\.json/],
             ['a file in a subdirectory', async () => {
                 await fs.mkdir(path.join(tmp, 'nested'), { recursive: true });
@@ -128,7 +140,7 @@ describe('POST /media', () => {
     // a nested suite, so Mocha runs it after the 400 cases above
     describe('the next startup sync', () => {
         it('keeps posted files without re-hashing them, and skips what the 400 cases left behind', async () => {
-            // notes.txt, nested/ and folder.jpg/ are left over from the 400 cases
+            // notes.txt, not-an-image.png, not-a-video.mp4, nested/ and folder.jpg/ are left over from the 400 cases
             const localBefore = await localRows();
             const mediaBefore = await db.all('SELECT id, imageHash, sourceID, isMounted FROM Media ORDER BY id');
 
@@ -141,7 +153,7 @@ describe('POST /media', () => {
                 console.log = consoleLog;
             }
 
-            assert.ok(lines.includes('upload: 0 new, 0 changed, 5 unchanged, 0 measured, 0 removed'), lines.join('\n'));
+            assert.ok(lines.includes('upload: 0 new, 0 changed, 6 unchanged, 2 invalid, 0 removed'), lines.join('\n'));
             assert.deepEqual(await localRows(), localBefore);
             assert.deepEqual(await db.all('SELECT id, imageHash, sourceID, isMounted FROM Media ORDER BY id'), mediaBefore);
         });

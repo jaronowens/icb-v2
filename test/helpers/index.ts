@@ -1,9 +1,10 @@
 import * as path from 'node:path';
 import * as os from 'node:os';
+import { randomBytes } from 'node:crypto';
 import * as sqlite3 from 'sqlite3';
 import request from 'supertest';
 import { open } from 'sqlite';
-import { migrate } from '../../repository/schema';
+import { configureConnection, migrate } from '../../repository/schema';
 import { startup } from '../../service/startupService';
 import { createApp } from '../../app';
 import { PerceptualHashJob } from '../../service/perceptualHashService';
@@ -23,9 +24,30 @@ let thumbnailDirCount = 0;
 /* A new, unused thumbnail cache folder for one app. It isn't created until a thumbnail is written into it. */
 const testThumbnailDir = (): string => path.join(testRoot(), `thumbnails-${++thumbnailDirCount}`);
 
+/*
+ * supertest serves every request(app) on a new random port, and media URLs are built on the request's host
+ * (util/requestURL.ts), so the same media would get a different URL in every response. The test app pins supertest's
+ * default host to TEST_ORIGIN's. A test that sets its own Host header keeps it.
+ */
+const TEST_HOST = 'icb.test';
+const TEST_ORIGIN = `http://${TEST_HOST}`;
+
+/* `app` with supertest's 127.0.0.1:<port> Host replaced by TEST_HOST. Everything else (set, locals...) is the app's own. */
+const withStableHost = <T extends (req, res, next?) => unknown>(app: T): T => {
+    const handler = (req, res, next?) => {
+        if (/^127\.0\.0\.1:\d+$/.test(req.headers.host ?? '')) {
+            req.headers.host = TEST_HOST;
+        }
+        return app(req, res, next);
+    };
+    Object.setPrototypeOf(handler, app);
+    return handler as T;
+}
+
 /* Opens a fresh in-memory database with the current schema. Close it with `db.close()` when the test is done. */
 const createTestDb = async () => {
     const db = await open({ filename: ':memory:', driver: sqlite3.Database });
+    await configureConnection(db);
     await migrate(db);
     return db;
 }
@@ -64,11 +86,12 @@ const createTestApp = async ({
     const thumbnails = makeThumbnails(testThumbnailDir());
     const thumbnailJob = makeThumbnailJob?.(db, thumbnails);
     if (ready) {
-        return { app: createApp({ db, directories, ready, perceptualHashing: job, thumbnails, thumbnailJob }), db, job, thumbnails, thumbnailJob };
+        const app = withStableHost(createApp({ db, directories, ready, perceptualHashing: job, thumbnails, thumbnailJob }));
+        return { app, db, job, thumbnails, thumbnailJob };
     }
     const startupDone = sync ? startup(db, directories) : Promise.resolve();
     // createApp attaches its handlers before this await, so the status is 'ready' by the time it returns
-    const app = createApp({ db, directories, ready: startupDone, perceptualHashing: job, thumbnails, thumbnailJob });
+    const app = withStableHost(createApp({ db, directories, ready: startupDone, perceptualHashing: job, thumbnails, thumbnailJob }));
     await startupDone;
     return { app, db, job, thumbnails, thumbnailJob };
 }
@@ -99,7 +122,7 @@ const insertTestMedia = async (db, count: number): Promise<number[]> => {
     for (let i = 0; i < count; i++) {
         const { lastID } = await db.run(
             `INSERT INTO Media (type, isMounted, imageHash) VALUES ('Local', 1, ?)`,
-            [`sha256:test-${Date.now()}-${Math.random()}-${i}`]
+            [randomBytes(32).toString('hex')]
         );
         ids.push(lastID);
     }
@@ -113,10 +136,10 @@ const insertTestMedia = async (db, count: number): Promise<number[]> => {
 const insertMountedTestMedia = async (db, count: number, { isVideo = false } = {}): Promise<number[]> => {
     const ids: number[] = [];
     for (let i = 0; i < count; i++) {
-        const hash = `sha256:mounted-${Date.now()}-${Math.random()}-${i}`;
+        const hash = randomBytes(32).toString('hex');
         const extension = isVideo ? 'mp4' : 'png';
         const { lastID: localID } = await db.run(
-            `INSERT INTO Local (name, extension, is_video, directoryPath, source, imageURL, size, mtimeMs, imageHash)
+            `INSERT INTO Local (name, extension, isVideo, directoryPath, source, imageURL, size, mtimeMs, imageHash)
              VALUES (?, ?, ?, 'test', ?, ?, 1, 0, ?)`,
             [`m${i}.${extension}`, extension, isVideo ? 1 : 0, `/test/${hash}.${extension}`, `/test/${hash}.${extension}`, hash]
         );
@@ -216,7 +239,7 @@ const createFixtureCollections = async (app, tokens: Record<string, string>) => 
 }
 
 export {
-    insertMountedTestMedia,
+    insertMountedTestMedia, TEST_ORIGIN,
     FIXTURES_PATH, fixtureDirectories, createTestDb, createTestApp, testThumbnailDir, deferred, tagsQuery, tagFixtures,
     insertTagLink, insertTestMedia, insertTestUser, DEFAULT_TEST_PIN, createFixtureUsers, loginAs, bearer, createMultiUserApp, createFixtureCollections,
 };

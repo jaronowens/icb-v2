@@ -2,12 +2,11 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { localFileNode } from '../entity/localFileNode';
 
-/* Every file's identity hash is a sha256 of its bytes. Perceptual hashes are separate: see perceptualHashService.ts. */
-const SHA256_PREFIX: string = 'sha256:';
+/* Every file's identity hash is the lowercase hex sha256 of its bytes. Perceptual hashes are separate: see perceptualHashService.ts. */
 const PROGRESS_INTERVAL: number = 100;
 
-/* The hex sha256 of a file's bytes, without the prefix. */
-const sha256File = (filePath: string): Promise<string> => {
+/* The lowercase hex sha256 of a file's bytes. */
+const computeFileHash = (filePath: string): Promise<string> => {
     return new Promise((resolve, reject) => {
         const hash = createHash('sha256');
         createReadStream(filePath)
@@ -15,16 +14,6 @@ const sha256File = (filePath: string): Promise<string> => {
             .on('end', () => resolve(hash.digest('hex')))
             .on('error', reject);
     });
-}
-
-/* Hashes a file, returning `sha256:<hex>`. */
-const computeFileHash = async (filePath: string): Promise<string> => {
-    return `${SHA256_PREFIX}${await sha256File(filePath)}`;
-}
-
-/* True if the hash is a current identity hash. Hashes from before sha256 identity (`phash...:`) are out of date. */
-const isCurrentHash = (hash: string): boolean => {
-    return hash.startsWith(SHA256_PREFIX);
 }
 
 /**
@@ -50,4 +39,4 @@ const hashLocalNodes = async (nodes: localFileNode[], concurrency: number = 8): 
     return nodes.filter(node => node.imageHash);
 }
 
-export { computeFileHash, hashLocalNodes, isCurrentHash, sha256File, SHA256_PREFIX };
+export { computeFileHash, hashLocalNodes };

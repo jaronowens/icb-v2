@@ -24,6 +24,7 @@ import { PerceptualHashJob } from './service/perceptualHashService';
 import { ThumbnailService } from './service/thumbnailService';
 import { ThumbnailJob } from './service/thumbnailJob';
 import { thumbnailFallback } from './routes/thumbnails';
+import { requestBase } from './util/requestURL';
 
 type DbStatus = 'starting' | 'ready' | 'failed';
 
@@ -64,6 +65,8 @@ function createApp({ db, directories, ready, perceptualHashing, thumbnails, thum
   const app = express();
 
   // set up cors and query parser
+  // first, so every handler after it builds media URLs on the host the request was sent to (util/requestURL.ts)
+  app.use(requestBase);
   app.use(cors());
   // Express 5 defaults to the 'simple' parser; 'extended' keeps nested queries like ?a[b]=1
   app.set('query parser', 'extended');

@@ -22,7 +22,6 @@ type ThumbnailJobOptions = {
 const PROGRESS_INTERVAL: number = 100;
 /* How many thumbnail files are checked for at once. */
 const STAT_BATCH_SIZE: number = 50;
-const HASH_PREFIX: string = 'sha256:';
 
 /* Whether a file exists. Any error counts as missing, so the job just tries to make it. */
 const exists = async (file: string): Promise<boolean> => {
@@ -48,7 +47,7 @@ const createThumbnailJob = (db, thumbnails: ThumbnailService, { onPassEnd }: Thu
     const runPass = async (): Promise<number> => {
         const connection = await db;
         const rows = await getMediaNeedingThumbnail(connection, THUMBNAIL_TYPES, UNHASHABLE);
-        const wanted = rows.map(row => ({ hex: row.imageHash.slice(HASH_PREFIX.length), source: row.source }));
+        const wanted = rows.map(row => ({ hex: row.imageHash, source: row.source }));
 
         const missing: typeof wanted = [];
         for (let i = 0; i < wanted.length; i += STAT_BATCH_SIZE) {

@@ -271,7 +271,7 @@ const best = <T>(items: T[], score: (item: T) => number, random: Random): T | un
 
 /*
  * The pool's media IDs: mounted images (never videos) matching the GET /media filters in `rawQuery`, with at least
- * MIN_POOL_TAGS eligible tags, and those tags. `sort` and `count` are ignored; `is_video=true` gives an empty pool.
+ * MIN_POOL_TAGS eligible tags, and those tags. `sort` and `count` are ignored; `isVideo=true` gives an empty pool.
  */
 const matchupPool = async (db, userID: number, rawQuery: Record<string, unknown>): Promise<Map<number, number[]>> => {
     const { search } = parseMediaSearch(rawQuery, { allowIncludes: false });

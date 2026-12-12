@@ -4,7 +4,7 @@ interface localFileNode {
     extension: string,
     width: number | null, // NULL when the file can't be measured (videos, unreadable images)
     height: number | null,
-    is_video: boolean,
+    isVideo: boolean,
     imageURL: string;
     imageHash: string;
     source: string;

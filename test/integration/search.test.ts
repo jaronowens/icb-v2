@@ -107,14 +107,14 @@ describe('/search in multi-user mode', () => {
                 name: 'Normalized',
                 query: {
                     extension: 'JPEG', hash: HEX.toUpperCase(), tags: ['  Elf ', ['SFW', ' -NSFW'], '-  Broken'], count: '5',
-                    rating: '3-3,none', reaction: 'like,none,like', picks: '2-5', is_video: 'false', name: 'Rox',
+                    rating: '3-3,none', reaction: 'like,none,like', picks: '2-5', isVideo: 'false', name: 'Rox',
                 },
             }).expect(201);
             assert.deepEqual(res.body.query, {
                 name: 'Rox',
                 extension: 'jpg',
-                is_video: 'false',
-                hash: `sha256:${HEX}`,
+                isVideo: 'false',
+                hash: HEX,
                 tags: ['elf', ['sfw', '-nsfw'], '-broken'],
                 count: '5',
                 reaction: 'like,none',
@@ -412,7 +412,7 @@ describe('/search in multi-user mode', () => {
                 [{ tags: ['claude'] }, `tags=${encodeURIComponent(JSON.stringify(['claude']))}`],
                 [{ tags: [['elf', 'claude'], '-broken'] }, `tags=${encodeURIComponent(JSON.stringify([['elf', 'claude'], '-broken']))}`],
                 [{ name: 'scene' }, 'name=scene'],
-                [{ is_video: 'true' }, 'is_video=true'],
+                [{ isVideo: 'true' }, 'isVideo=true'],
                 [{ reaction: 'like' }, 'reaction=like'],
                 [{ reaction: 'like,none', rating: 'none,4-' }, 'reaction=like,none&rating=none,4-'],
                 [{ picks: '1-' , sort: 'picks' }, 'picks=1-&sort=picks'],

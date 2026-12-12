@@ -1,9 +1,9 @@
 import * as fs from 'node:fs';
-import { migrate } from '../repository/schema';
+import { checkForeignKeys, configureConnection, migrate } from '../repository/schema';
 import { deleteLocalNodesOutsideDirectories } from '../repository/local';
 import { populateMediaFromSource, syncUnlinkedLocalNodes, refreshMediaSources, synchronizeMedia } from '../repository/media';
 import { syncDirectory } from './localFileService';
-import { rekeyLegacyHashes } from './rekeyService';
+import { withTransaction } from '../util/transaction';
 
 type Directory = { name: string, path: string };
 
@@ -18,30 +18,32 @@ const isValidDirectoryName = (name: string): boolean => VALID_DIRECTORY_NAME.tes
 
 /**
  * Brings the database up to date with the directories on disk: migrates the schema, syncs each directory,
- * then creates, links, re-points and mounts Media rows. Resolves once the database is ready, rejects if startup fails.
+ * then creates, links, re-points and mounts Media rows. Resolves once the database is ready, rejects if any step
+ * fails (a directory that can't be read is skipped, not a failure). Every write goes through withTransaction, so
+ * startup can never nest a transaction inside a request's.
  *
  * `db` may be an open connection or the promise for one.
  */
 const startup = async (db, directories: Directory[]): Promise<void> => {
     const connection = await db;
+    await configureConnection(connection);
     await migrate(connection);
+    await checkForeignKeys(connection);
     // Each step depends on the previous one finishing, so everything is awaited in order:
-    // the one-time sha256 re-key, then all Local changes, then Media rows for new hashes, linking, re-pointing sources, and mounting last.
-    await rekeyLegacyHashes(connection);
+    // all Local changes, then Media rows for new hashes, linking, re-pointing sources, and mounting last.
+    // syncDirectory skips a directory it can't read; any other error (a database write) stops startup
     for (const directory of directories.filter(directory => isValidDirectoryName(directory.name))) {
-        try {
-            await syncDirectory(directory.name, directory.path, connection, fs);
-        }
-        catch (err) {
-            console.error(`Failed to sync ${directory.path}:`, err.message);
-        }
+        await syncDirectory(directory.name, directory.path, connection, fs);
     }
     // Directories that couldn't be read or have an invalid name are still in directories.json, so their rows are kept
-    await deleteLocalNodesOutsideDirectories(connection, directories.map(directory => directory.path));
-    await populateMediaFromSource('Local', connection);
-    await syncUnlinkedLocalNodes(connection);
-    await refreshMediaSources(connection);
-    await synchronizeMedia(connection, true);
+    await withTransaction(connection, () => deleteLocalNodesOutsideDirectories(connection, directories.map(directory => directory.path)));
+    // one transaction, so a failure can't leave Media rows half-linked
+    await withTransaction(connection, async () => {
+        await populateMediaFromSource('Local', connection);
+        await syncUnlinkedLocalNodes(connection);
+        await refreshMediaSources(connection);
+        await synchronizeMedia(connection, true);
+    });
     console.log('Database ready');
 }
 

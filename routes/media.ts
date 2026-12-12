@@ -15,8 +15,8 @@ const router = Router();
  * Every filter given must match; with none, every mounted item comes back. Unknown or repeated parameters give a 400.
  *   name      case-insensitive (ASCII only) substring of the file name
  *   extension one of the supported file types; jpg and jpeg match each other
- *   is_video  true or false
- *   hash      sha256:<64 hex> or <64 hex>; a 404 if no mounted item has it
+ *   isVideo  true or false
+ *   hash      <64 hex>, optionally prefixed with sha256:; a 404 if no mounted item has it
  *   tags      JSON-URL-encoded array: items are ANDed, an inner array is an OR group, a leading - negates,
  *             e.g. ["elf",["sfw","-nsfw"]] means elf AND (sfw OR NOT nsfw)
  *   reaction  comma list, ORed, of like, dislike and none (no reaction), e.g. like,none. Your own reactions

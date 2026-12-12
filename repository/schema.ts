@@ -1,55 +1,55 @@
 import { randomBytes } from 'node:crypto';
 
 /* Schema version, stored in PRAGMA user_version. Bump it and add an entry to `migrations` to change the schema. */
-const CURRENT_VERSION: number = 10;
+const CURRENT_VERSION: number = 1;
+
+/*
+ * Stored in PRAGMA application_id by migration 1. Databases from before the schema reset (specs/cleanup) don't have it,
+ * which is how they're told apart from new ones: their user_version numbers mean something else.
+ */
+const APPLICATION_ID: number = 0x49434232; // 'ICB2'
 
 /**
- * Migration `v` takes the database from version v - 1 to version v.
- * Every migration after 1 must keep existing data.
+ * Migration `v` takes the database from version v - 1 to version v. Every migration must keep existing data.
+ *
+ * Version 1 is the whole schema as of the pre-alpha cleanup (specs/cleanup). Databases from before it are refused
+ * rather than migrated: see APPLICATION_ID and migrateTo.
+ *
+ * PRAGMA foreign_keys is on (see configureConnection), so every REFERENCES is enforced. Only the two links between
+ * Local and Media act on delete; for everything else the services delete child rows themselves, before the parent.
+ * Comparisons' media columns are the one link left unenforced on purpose (see the table).
  */
 const migrations: Record<number, (db) => Promise<void>> = {
-    // 0 -> 1: data before this point was rebuilt on every start, so it's safe to throw away
     1: async (db) => {
-        await db.run('DROP TABLE IF EXISTS Local');
-        await db.run('DROP TABLE IF EXISTS Media');
+        // pragmas can't take bound parameters; this is a constant from this file
+        await db.run(`PRAGMA application_id = ${APPLICATION_ID}`);
+        // One row per file on disk. imageHash is the hex sha256 of the file's bytes. It isn't unique: duplicate files are
+        // allowed here and share one Media row. imageURL is the URL path (/<directory>/<file>); the host is added per
+        // request. mediaID is NULL until the file is linked to its Media row.
         await db.run(`CREATE TABLE Local (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT, extension TEXT, is_video BOOL,
+            name TEXT, extension TEXT, isVideo BOOL,
             directoryPath TEXT NOT NULL,
             source TEXT NOT NULL UNIQUE,
-            imageURL TEXT, previewURL TEXT,
+            imageURL TEXT,
             size INTEGER NOT NULL, mtimeMs INTEGER NOT NULL,
             imageHash TEXT NOT NULL,
-            mediaID INTEGER NOT NULL DEFAULT -1)`);
-        // Not unique: duplicate files are allowed here and are merged at the Media level
+            width INTEGER, height INTEGER,
+            mediaID INTEGER REFERENCES Media(id) ON DELETE SET NULL)`);
         await db.run('CREATE INDEX idx_local_imageHash ON Local(imageHash)');
         await db.run('CREATE INDEX idx_local_directoryPath ON Local(directoryPath)');
-        // imageHash is UNIQUE: one Media row per distinct image, shared by every duplicate file
+        await db.run('CREATE INDEX idx_local_mediaID ON Local(mediaID)');
+        // One row per distinct image, shared by every duplicate file. sourceID is the representative file (the lowest id
+        // with this hash), NULL once no file has it; such rows are unmounted but keep their tags and user data.
+        // perceptualHash is filled in by the background job (specs/07-background-perceptual-hash).
         await db.run(`CREATE TABLE Media (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            type TEXT, isMounted BOOL, tags TEXT,
+            type TEXT, isMounted BOOL,
             imageHash TEXT NOT NULL UNIQUE,
-            sourceID INTEGER,
-            mediaCollectionID INTEGER, userDataID INTEGER,
-            FOREIGN KEY (mediaCollectionID) REFERENCES Collections_Media(mediaID),
-            FOREIGN KEY (userDataID) REFERENCES UserData(rowid))`);
-    },
-    // 1 -> 2: image dimensions. Existing rows get NULL and are measured on the next sync.
-    2: async (db) => {
-        await db.run('ALTER TABLE Local ADD COLUMN width INTEGER');
-        await db.run('ALTER TABLE Local ADD COLUMN height INTEGER');
-    },
-    // 2 -> 3: perceptual hashes move off the identity hash into their own column (specs/07-background-perceptual-hash).
-    // Old phash16 values aren't carried over: sharp decodes JPEGs slightly differently from image-hash, so every image
-    // is hashed again once by the background job, and old and new hashes are never compared.
-    // Identity hashes are switched to sha256 by rekeyLegacyHashes on the next start.
-    3: async (db) => {
-        await db.run('ALTER TABLE Media ADD COLUMN perceptualHash TEXT');
-    },
-    // 3 -> 4: tags move from a string column on Media into their own table, linked many-to-many (specs/09-tags).
-    // Media.tags was never written to, so there's nothing to carry over.
-    // The foreign keys document the links; PRAGMA foreign_keys is off, so the tag service removes links itself.
-    4: async (db) => {
+            sourceID INTEGER REFERENCES Local(id) ON DELETE SET NULL,
+            perceptualHash TEXT)`);
+
+        // Tags, linked to media many-to-many (specs/09-tags).
         await db.run(`CREATE TABLE Tags (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL UNIQUE)`);
@@ -59,16 +59,9 @@ const migrations: Record<number, (db) => Promise<void>> = {
             PRIMARY KEY (mediaID, tagID))`);
         // the primary key covers lookups by mediaID; this covers counts, renames and deletes by tag
         await db.run('CREATE INDEX idx_media_tags_tagID ON Media_Tags(tagID)');
-        await db.run('ALTER TABLE Media DROP COLUMN tags');
-    },
-    // 4 -> 5: previewURL is computed when a response is built, so the stored copy of imageURL goes (specs/10-thumbnails).
-    5: async (db) => {
-        await db.run('ALTER TABLE Local DROP COLUMN previewURL');
-    },
-    // 5 -> 6: user profiles (specs/11-user-profiles). Every database gets the 'default' user, which has no PIN until
-    // someone sets one, and a random secret for signing login tokens.
-    // Settings is a general key/value table; only jwtSecret lives there for now.
-    6: async (db) => {
+
+        // User profiles (specs/11-user-profiles). Every database gets the 'default' user, which has no PIN until someone
+        // sets one, and a random secret for signing login tokens. Settings is a general key/value table.
         await db.run(`CREATE TABLE Users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             username TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -81,13 +74,10 @@ const migrations: Record<number, (db) => Promise<void>> = {
         );
         await db.run('CREATE TABLE Settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
         await db.run('INSERT INTO Settings (key, value) VALUES (?, ?)', ['jwtSecret', randomBytes(32).toString('hex')]);
-    },
-    // 6 -> 7: collections, ordered lists of media owned by a user (specs/12-collections).
-    // Tags are a JSON array in one column, separate from the Tags table. Collections.position orders the owner's list;
-    // Collections_Media.position orders the media inside one collection.
-    // The foreign keys document the links; PRAGMA foreign_keys is off, so the collection service removes links itself.
-    // Media.mediaCollectionID (migration 1) stays: it can't be dropped without rebuilding Media, and nothing reads it.
-    7: async (db) => {
+
+        // Collections, ordered lists of media owned by a user (specs/12-collections). Tags are a JSON array in one column,
+        // separate from the Tags table. Collections.position orders the owner's list; Collections_Media.position orders
+        // the media inside one collection.
         await db.run(`CREATE TABLE Collections (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             userID INTEGER NOT NULL REFERENCES Users(id),
@@ -107,19 +97,18 @@ const migrations: Record<number, (db) => Promise<void>> = {
             PRIMARY KEY (collectionID, mediaID))`);
         // the primary key covers lookups by collection; this covers cleanup when a Media row is deleted
         await db.run('CREATE INDEX idx_collections_media_mediaID ON Collections_Media(mediaID)');
-    },
-    // 7 -> 8: user data (specs/13-user-data). UserMedia holds the core values the server filters and sorts by.
-    // SavedSearches are named GET /media queries. UserApps, AppMediaData and AppDocuments hold JSON the apps own.
-    // A pair with no UserMedia row reads as unrated, no reaction, 0 views and 0 picks, so rows are only made on a write.
-    // The foreign keys document the links; PRAGMA foreign_keys is off, so the services remove linked rows themselves.
-    // Media.userDataID (migration 1) stays, like mediaCollectionID: nothing reads it.
-    8: async (db) => {
+
+        // User data (specs/13-user-data, specs/14-chances). UserMedia holds the core values the server filters and sorts
+        // by. A pair with no UserMedia row reads as unrated, no reaction and 0 for every counter, so rows are only made
+        // on a write. views counts every showing; chances counts showings where the user could pick it (the
+        // denominator of the pick rate).
         await db.run(`CREATE TABLE UserMedia (
             userID INTEGER NOT NULL REFERENCES Users(id),
             mediaID INTEGER NOT NULL REFERENCES Media(id),
             rating INTEGER CHECK (rating BETWEEN 0 AND 5),
             reaction TEXT CHECK (reaction IN ('like', 'dislike')),
             views INTEGER NOT NULL DEFAULT 0 CHECK (views >= 0),
+            chances INTEGER NOT NULL DEFAULT 0 CHECK (chances >= 0),
             picks INTEGER NOT NULL DEFAULT 0 CHECK (picks >= 0),
             createdAt INTEGER NOT NULL,
             updatedAt INTEGER NOT NULL,
@@ -131,7 +120,8 @@ const migrations: Record<number, (db) => Promise<void>> = {
         await db.run('CREATE INDEX idx_usermedia_user_rating ON UserMedia(userID, rating)');
         await db.run('CREATE INDEX idx_usermedia_user_picks ON UserMedia(userID, picks)');
         await db.run('CREATE INDEX idx_usermedia_user_views ON UserMedia(userID, views)');
-        // query is the normalized GET /media parameters as a JSON object
+        await db.run('CREATE INDEX idx_usermedia_user_chances ON UserMedia(userID, chances)');
+        // SavedSearches are named GET /media queries; query is the normalized parameters as a JSON object
         await db.run(`CREATE TABLE SavedSearches (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             userID INTEGER NOT NULL REFERENCES Users(id),
@@ -143,7 +133,7 @@ const migrations: Record<number, (db) => Promise<void>> = {
             updatedAt INTEGER NOT NULL,
             UNIQUE (userID, name))`);
         await db.run('CREATE INDEX idx_savedsearches_user_position ON SavedSearches(userID, position)');
-        // settings, data and document values are JSON text that the server doesn't interpret
+        // UserApps, AppMediaData and AppDocuments hold JSON the apps own; the server doesn't interpret it
         await db.run(`CREATE TABLE UserApps (
             userID INTEGER NOT NULL REFERENCES Users(id),
             appID TEXT NOT NULL,
@@ -170,23 +160,16 @@ const migrations: Record<number, (db) => Promise<void>> = {
             createdAt INTEGER NOT NULL,
             updatedAt INTEGER NOT NULL,
             PRIMARY KEY (userID, appID, key))`);
-    },
-    // 8 -> 9: the chances counter (specs/14-chances): how many times media was shown where the user could pick it, the
-    // denominator of the pick rate. views stays the count of every showing. Existing rows start with chances = views,
-    // which is safe because no real database had used the counters before this migration.
-    9: async (db) => {
-        await db.run('ALTER TABLE UserMedia ADD COLUMN chances INTEGER NOT NULL DEFAULT 0 CHECK (chances >= 0)');
-        await db.run('UPDATE UserMedia SET chances = views');
-        await db.run('CREATE INDEX idx_usermedia_user_chances ON UserMedia(userID, chances)');
-    },
-    // 9 -> 10: tag ranking (specs/trueskill). Comparisons are the source of truth; TagAffinities is a cache rebuilt from
-    // them; RankExclusions are the tags and namespaces a user leaves out; RankState says when a rebuild is due.
-    10: async (db) => {
+
+        // Tag ranking (specs/15-tag-ranking). Comparisons are the source of truth; TagAffinities is a cache rebuilt from
+        // them; RankExclusions are the tags and namespaces a user leaves out; RankState says when a rebuild is due.
+        // leftMediaID and rightMediaID deliberately have no foreign key: a comparison outlives a deleted Media row, so
+        // history isn't rewritten, and the replay skips it (see onMediaDeleted in service/rankService.ts).
         await db.run(`CREATE TABLE Comparisons (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             userID INTEGER NOT NULL REFERENCES Users(id),
-            leftMediaID INTEGER NOT NULL REFERENCES Media(id),
-            rightMediaID INTEGER NOT NULL REFERENCES Media(id),
+            leftMediaID INTEGER NOT NULL,
+            rightMediaID INTEGER NOT NULL,
             result TEXT NOT NULL CHECK (result IN ('left', 'right', 'draw')),
             createdAt INTEGER NOT NULL,
             CHECK (leftMediaID <> rightMediaID))`);
@@ -218,6 +201,33 @@ const migrations: Record<number, (db) => Promise<void>> = {
     },
 };
 
+/**
+ * Per-connection settings. Call it on every new connection, before migrate and outside any transaction (SQLite ignores
+ * PRAGMA foreign_keys inside one). Throws if this SQLite build can't enforce foreign keys.
+ *
+ * WAL keeps the database intact if the process dies mid-write and makes commits cheaper; with it, synchronous = NORMAL
+ * can lose only the last commits on a power cut, never corrupt the file. WAL is stored in the database file, so this
+ * only changes it the first time. In-memory databases (tests) stay in 'memory' mode.
+ */
+const configureConnection = async (db): Promise<void> => {
+    await db.get('PRAGMA journal_mode = WAL');
+    await db.run('PRAGMA synchronous = NORMAL');
+    await db.run('PRAGMA foreign_keys = ON');
+    const { foreign_keys } = await db.get('PRAGMA foreign_keys');
+    if (foreign_keys !== 1) {
+        throw new Error('This SQLite build does not enforce foreign keys');
+    }
+}
+
+/* Throws if any row points at a parent that doesn't exist. Run after migrating, so startup stops on a broken database. */
+const checkForeignKeys = async (db): Promise<void> => {
+    const violations = await db.all('PRAGMA foreign_key_check');
+    if (violations.length > 0) {
+        const shown = violations.slice(0, 5).map(row => `${row.table} row ${row.rowid} -> ${row.parent}`).join(', ');
+        throw new Error(`Database has ${violations.length} foreign key violations: ${shown}${violations.length > 5 ? ', ...' : ''}`);
+    }
+}
+
 /* Brings the database up to CURRENT_VERSION. Each migration runs in its own transaction. */
 const migrate = async (db) => {
     await migrateTo(db, CURRENT_VERSION);
@@ -226,6 +236,13 @@ const migrate = async (db) => {
 /* Brings the database up to `target`. Exported for tests that need a database at an older version. */
 const migrateTo = async (db, target: number) => {
     const { user_version } = await db.get('PRAGMA user_version');
+    const { application_id } = await db.get('PRAGMA application_id');
+    if (user_version > 0 && application_id !== APPLICATION_ID) {
+        throw new Error(
+            `Database schema version ${user_version} predates the schema reset (specs/cleanup). ` +
+            'Delete db/media.sqlite3 and restart to rebuild it.'
+        );
+    }
     if (user_version > CURRENT_VERSION) {
         throw new Error(`Database schema version ${user_version} is newer than this code supports (${CURRENT_VERSION})`);
     }
@@ -245,4 +262,4 @@ const migrateTo = async (db, target: number) => {
     }
 };
 
-export { migrate, migrateTo, CURRENT_VERSION };
+export { migrate, migrateTo, configureConnection, checkForeignKeys, CURRENT_VERSION, APPLICATION_ID };

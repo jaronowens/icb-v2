@@ -256,7 +256,7 @@ describe('/collection in multi-user mode', () => {
 
         it('accepts a collection that contains unmounted media', async () => {
             const { token: own } = await newUser();
-            const unmounted = await db.run("INSERT INTO Media (type, isMounted, imageHash, sourceID) VALUES ('Local', 0, 'sha256:gone-for-create', NULL)");
+            const unmounted = await db.run("INSERT INTO Media (type, isMounted, imageHash, sourceID) VALUES ('Local', 0, 'gone-for-create', NULL)");
             const res = await post(own, { media: [unmounted.lastID], coverMediaID: unmounted.lastID }).expect(201);
             assert.equal(res.body.mediaCount, 1);
             assert.equal(res.body.coverImage, null);
@@ -304,7 +304,7 @@ describe('/collection in multi-user mode', () => {
                     assert.deepEqual(body.media.map(node => node.id), [mountedID, goneID]);
                     assert.equal(body.mediaCount, 2);
                     assert.deepEqual(body.media[1], {
-                        id: goneID, name: null, width: null, height: null, extension: null, is_video: null, source: null,
+                        id: goneID, name: null, width: null, height: null, extension: null, isVideo: null, source: null,
                         tags: body.media[1].tags, imageURL: null, imageHash: body.media[1].imageHash, previewURL: null,
                     });
                     assert.match(body.media[0].previewURL, THUMBNAIL_URL);

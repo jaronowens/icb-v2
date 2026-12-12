@@ -9,10 +9,14 @@ Images and videos that are loaded into the app are saved in the database as Medi
 
 Media nodes persist between server restarts, and images are linked to their relevant data based on an image hash. If a media node that was once available to the server is not available during startup, it unmounts from the list of active nodes, but its data is saved. If you ever re-link the same image, the relevant data should show back up, even if the location or filename changes.
 
-Currently, duplicate images are automatically merged into the same Media node. This should work even if the image is compressed differently or resized, but it's not foolproof and some edge cases might slip through. A more robust system to sort out near-matches is planned as a future feature.
+Byte-for-byte duplicate files are merged into the same Media node, which is identified by the sha256 of the file's bytes (`imageHash`, 64 lowercase hex characters). Copies that are resized or compressed differently are separate nodes; a system to sort out these near-matches is planned as a future feature.
 
 #### Loading Local Media
 In order to use ICB, first load images that you want to be made available. On server start, the app checks `directories.json` for each `name`/`path` provided, and either creates or re-mounts the images to media nodes.
+
+Supported file types are `jpg`, `jpeg`, `png`, `webp`, `gif`, `mp4` and `webm`, in any case (`photo.JPG` is a `jpg`). Each file's header is checked before it's added: a file whose contents don't match its extension (a text file named `.png`, say) is skipped with a warning and gets no Media node. A file whose header is fine but whose data is damaged is still added, but gets no thumbnail.
+
+Media URLs (`imageURL`, `previewURL`, collection covers) are built on the host each request was sent to, so they work from any device that can reach the server.
 
 **Note:** The image hash generation process is slow, so loading a lot of new images into the database can cause delays in startup the first time. After the hashes have been generated, they aren't regenerated unless a change is detected, so subsequent startups should be much faster.
 
@@ -38,7 +42,7 @@ Compiled output lives only in `/build`, which is git-ignored and regenerated on 
 | Route    | Method | Function                                                                                              |
 | -------- | ------ | ----------------------------------------------------------------------------------------------------- |
 | `/media` | GET    | Returns the mounted media, filtered by optional query parameters (see below).                         |
-| `/media` | *POST* | *this method doesn't actually exist, but if it did a short description of its function would go here* |
+| `/media` | POST | Adds a file from one of the mounted directories without a restart (`{ "filepath": ... }`). Returns `201` for a new Media node, `200` for a known one, and `400` for an unsupported or invalid file. |
 | `/user/login` | POST | Exchanges a username and PIN for a 30-day bearer token. No token needed. |
 | `/user` | GET | Returns the current user's username, display name and whether they have a PIN. |
 | `/user` | POST | Signs up a new user. No token needed. Refused with `409` until `default` has a PIN. |
@@ -90,8 +94,8 @@ Compiled output lives only in `/build`, which is git-ignored and regenerated on 
 | ----------- | ----------- |
 | `name`      | Case-insensitive (ASCII letters only) substring of the file name. `%`, `_` and `\` are matched literally. |
 | `extension` | One of the supported file types, case-insensitive. `jpg` and `jpeg` match each other. Unsupported types get `400`. |
-| `is_video`  | `true` for videos, `false` for images. |
-| `hash`      | A sha256 hash, as `sha256:<64 hex>` or just `<64 hex>`, case-insensitive. Returns an array. Gets `404` if no mounted media has that hash. |
+| `isVideo`  | `true` for videos, `false` for images. |
+| `hash`      | A sha256 hash, as `<64 hex>` (the form `imageHash` takes) or `sha256:<64 hex>`, case-insensitive. Returns an array. Gets `404` if no mounted media has that hash. |
 | `tags`      | A JSON array, URL-encoded. Items are ANDed; an inner array is an OR group. A leading `-` negates a tag. `[]` applies no tag filter. Up to 100 terms. |
 | `count`     | A positive integer: return at most this many items. Applied after sorting. |
 | `reaction`  | Comma list of `like`, `dislike` or `none`. Items are ORed. Media with no reaction counts as `none`. |
@@ -133,7 +137,7 @@ GET /media?tags=["elf",["sfw","-nsfw"]]        (decoded, for reading)
 GET /media?tags=%5B%22elf%22%2C%5B%22sfw%22%2C%22-nsfw%22%5D%5D   (URL-encoded, what you send)
 ```
 
-**Note:** `name`, `extension` and `is_video` only match each item's *representative* file: the lowest-id file with that image hash, whose fields `GET /media` returns. When identical files share one Media node (say `scene-a.png` and `scene-a-copy.png`), searching for the other file's name or extension won't find the item. Which file is the representative depends on the order files were first indexed, so this can differ between machines. Use `GET /media/:id` to see every file behind an item. An option to search across all of an item's files is planned.
+**Note:** `name`, `extension` and `isVideo` only match each item's *representative* file: the lowest-id file with that image hash, whose fields `GET /media` returns. When identical files share one Media node (say `scene-a.png` and `scene-a-copy.png`), searching for the other file's name or extension won't find the item. Which file is the representative depends on the order files were first indexed, so this can differ between machines. Use `GET /media/:id` to see every file behind an item. An option to search across all of an item's files is planned.
 
 #### `/tags`
 
@@ -331,7 +335,7 @@ curl -X PATCH http://localhost:<port>/apps/session/media \
 
 A saved search is a named query, owned by a user, that can be run again later. The route is singular, like `/collection`. Every route needs a token in multi-user mode. A search that belongs to someone else gets `404`, the same as one that doesn't exist.
 
-The query is a JSON object. It takes the same filters as `GET /media` (`name`, `extension`, `is_video`, `hash`, `tags`, `count`, `reaction`, `rating`, `picks`, `views`, `chances`) plus `sort`. `tags` is a JSON array, and every other value is a string. `include` and `apps` aren't allowed in a saved query, because they're request options. The query is normalized when it's saved, so `jpeg` becomes `jpg`, tag names are cleaned up, and an empty `tags` is dropped. `unknownTags` lists any tags in the query that no longer exist. It's worked out when the search is read, and isn't stored.
+The query is a JSON object. It takes the same filters as `GET /media` (`name`, `extension`, `isVideo`, `hash`, `tags`, `count`, `reaction`, `rating`, `picks`, `views`, `chances`) plus `sort`. `tags` is a JSON array, and every other value is a string. `include` and `apps` aren't allowed in a saved query, because they're request options. The query is normalized when it's saved, so `jpeg` becomes `jpg`, tag names are cleaned up, and an empty `tags` is dropped. `unknownTags` lists any tags in the query that no longer exist. It's worked out when the search is read, and isn't stored.
 
 | Endpoint | Body | Success | Errors |
 | -------- | ---- | ------- | ------ |

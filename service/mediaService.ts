@@ -5,9 +5,11 @@ import { MediaNode, MediaFile, MediaDetail } from "../entity/mediaNode";
 import { localFileNode } from "../entity/localFileNode";
 import { getMedia, getMediaById, getMediaRowsByIds, getUnmountedMedia, getMediaByHash, insertMedia, mountMedia } from "../repository/media";
 import { insertLocalNodes, getLocalNodesForMedia, getLocalNodeBySource, linkLocalNode } from "../repository/local";
-import { initializeLocalNode, isValidFile, getFileExtension, BASE_URL } from "./localFileService";
+import { initializeLocalNode } from "./localFileService";
+import { inspectFile } from "./fileCheck";
+import { isValidFile, getFileExtension } from "../util/fileTypes";
+import { absoluteURL } from "../util/requestURL";
 import { hashLocalNodes } from "./hashService";
-import { measureLocalNodes } from "./dimensionService";
 import { withTransaction } from "../util/transaction";
 import { parseJsonStringArray, parseMediaSearch, INCLUDE_PARAMS } from "../util/queryParams";
 import { setMediaTags } from "./tagService";
@@ -27,10 +29,10 @@ const toMediaNode = (row): MediaNode => ({
     height: row.height,
     extension: row.extension,
     // SQLite stores booleans as 1/0; the API answers with a real boolean
-    is_video: !!row.is_video,
+    isVideo: !!row.isVideo,
     source: row.source,
     tags: JSON.parse(row.tags),
-    imageURL: row.imageURL,
+    imageURL: absoluteURL(row.imageURL),
     imageHash: row.imageHash,
     previewURL: previewURL(row.imageURL, row.imageHash, row.extension)
 });
@@ -42,7 +44,7 @@ const unmountedNode = (row): MediaNode => ({
     width: null,
     height: null,
     extension: null,
-    is_video: null,
+    isVideo: null,
     source: null,
     tags: JSON.parse(row.tags),
     imageURL: null,
@@ -152,8 +154,8 @@ const getMediaDetail = async (db, user: CurrentUser | null, id: number, rawQuery
             id: file.id,
             name: file.name,
             extension: file.extension,
-            is_video: !!file.is_video,
-            imageURL: file.imageURL,
+            isVideo: !!file.isVideo,
+            imageURL: absoluteURL(file.imageURL),
             previewURL: previewURL(file.imageURL, file.imageHash, file.extension),
             source: file.source
         }));
@@ -253,19 +255,28 @@ const addLocalFile = async (db, directories: Directory[], filepath: unknown): Pr
 
     // the same values startup sync would build for this file, so `source` matches its format exactly
     const node: localFileNode = initializeLocalNode(
-        `${BASE_URL}/${directory.name}`, directory.path, fileName, fileStat.size, Math.floor(fileStat.mtimeMs)
+        directory.name, directory.path, fileName, fileStat.size, Math.floor(fileStat.mtimeMs)
     );
-    // skip the hashing for a file that's already registered (checked again inside the lock)
+    // skip the checks and hashing for a file that's already registered (checked again inside the lock)
     const registered = await getLocalNodeBySource(db, node.source);
     if (registered) {
         return { id: registered.mediaID, created: false };
     }
-    // hashing and measuring are slow, so they happen before taking the write lock
+    // the same check startup sync makes, so a file sync would skip is never added (specs/cleanup)
+    const check = await inspectFile(node.source, node.extension);
+    if (check.status === 'invalid') {
+        throw createError(400, `Not a valid .${node.extension} file: ${filepath} (${check.reason})`);
+    }
+    if (check.status === 'unreadable') {
+        throw createError(400, `Could not read file: ${filepath}`);
+    }
+    node.width = check.width;
+    node.height = check.height;
+    // hashing is slow, so it happens before taking the write lock
     const [hashed] = await hashLocalNodes([node]);
     if (!hashed) {
         throw createError(400, `Could not read file: ${filepath}`);
     }
-    await measureLocalNodes([node]);
 
     return withTransaction(db, async () => {
         // checked inside the lock, so two requests for the same file can't both insert it

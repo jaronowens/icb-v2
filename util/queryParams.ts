@@ -1,8 +1,8 @@
 import createError from 'http-errors';
 import { TagTerm, TagQuery, MediaSearch, MediaSort, MediaIncludes, RangeItem } from '../entity/mediaSearch';
 import { Reaction, SavedQuery } from '../entity/userData';
-import { normalizeTag } from '../service/tagService';
-import { supportedFileTypes, EXTENSION_ALIASES } from '../service/localFileService';
+import { normalizeTag } from './tags';
+import { supportedFileTypes, EXTENSION_ALIASES } from './fileTypes';
 
 /**
  * Parses a query parameter holding a JSON-URL-encoded array of strings, the scheme the Hydrus Client API uses
@@ -31,7 +31,7 @@ const parseJsonStringArray = (raw: unknown, name: string): string[] => {
 
 const MAX_TAG_TERMS = 100;
 // The filters and sort: what a saved search can store
-const SEARCH_PARAMS = ['name', 'extension', 'is_video', 'hash', 'tags', 'count', 'reaction', 'rating', 'picks', 'views', 'chances', 'sort'];
+const SEARCH_PARAMS = ['name', 'extension', 'isVideo', 'hash', 'tags', 'count', 'reaction', 'rating', 'picks', 'views', 'chances', 'sort'];
 // How results are returned. Not stored in saved searches, since they don't change which media match
 const INCLUDE_PARAMS = ['include', 'apps'];
 const MAX_RATING = 5;
@@ -112,7 +112,7 @@ const parseExtension = (raw: string): string[] => {
 
 const parseIsVideo = (raw: string): boolean => {
     if (raw !== 'true' && raw !== 'false') {
-        throw createError(400, 'is_video must be true or false');
+        throw createError(400, 'isVideo must be true or false');
     }
     return raw === 'true';
 }
@@ -120,9 +120,9 @@ const parseIsVideo = (raw: string): boolean => {
 const parseHash = (raw: string): string => {
     const match = /^(?:sha256:)?([0-9a-f]{64})$/i.exec(raw);
     if (!match) {
-        throw createError(400, 'hash must be sha256:<64 hex digits> or 64 hex digits');
+        throw createError(400, 'hash must be 64 hex digits, optionally prefixed with sha256:');
     }
-    return `sha256:${match[1].toLowerCase()}`;
+    return match[1].toLowerCase();
 }
 
 const parseCount = (raw: string): number => {
@@ -292,8 +292,8 @@ const parseMediaSearch = (
     if (query.extension !== undefined) {
         search.extensions = parseExtension(query.extension as string);
     }
-    if (query.is_video !== undefined) {
-        search.isVideo = parseIsVideo(query.is_video as string);
+    if (query.isVideo !== undefined) {
+        search.isVideo = parseIsVideo(query.isVideo as string);
     }
     if (query.hash !== undefined) {
         search.hash = parseHash(query.hash as string);
@@ -359,7 +359,7 @@ const serializeMediaSearch = (search: MediaSearch): SavedQuery => {
         query.extension = search.extensions[0];
     }
     if (search.isVideo !== undefined) {
-        query.is_video = String(search.isVideo);
+        query.isVideo = String(search.isVideo);
     }
     if (search.hash !== undefined) {
         query.hash = search.hash;

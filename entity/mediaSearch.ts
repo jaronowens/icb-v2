@@ -19,7 +19,7 @@ interface MediaSearch {
     name?: string;
     extensions?: string[]; // the extension plus its aliases, e.g. ['jpg', 'jpeg']
     isVideo?: boolean;
-    hash?: string; // normalized to 'sha256:<lowercase hex>'
+    hash?: string; // normalized to lowercase hex, without a sha256: prefix
     tags?: TagQuery; // left out when the array is []
     count?: number; // a positive integer; left out means no limit
     // The user-data filters apply to the user running the search. Items in one list are ORed.

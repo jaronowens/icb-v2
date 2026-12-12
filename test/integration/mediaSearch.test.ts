@@ -82,19 +82,19 @@ describe('GET /media search', () => {
         });
     });
 
-    describe('is_video', () => {
+    describe('isVideo', () => {
         it('true returns only the mp4', async () => {
-            assert.deepEqual(names(await search('is_video=true')), ['RsniFBN.mp4']);
+            assert.deepEqual(names(await search('isVideo=true')), ['RsniFBN.mp4']);
         });
 
         it('false returns everything else', async () => {
-            const body = await search('is_video=false');
-            assert.deepEqual(ids(body), expected(entry => !entry.is_video));
+            const body = await search('isVideo=false');
+            assert.deepEqual(ids(body), expected(entry => !entry.isVideo));
             assert.ok(!names(body).includes('RsniFBN.mp4'));
         });
 
         it('rejects other values', async () => {
-            await request(app).get('/media?is_video=yes').expect(400);
+            await request(app).get('/media?isVideo=yes').expect(400);
         });
     });
 
@@ -103,10 +103,9 @@ describe('GET /media search', () => {
         before(() => { known = all.find(entry => entry.name === 'checker-b.jpg'); });
 
         it('finds a node by its full hash, with or without the prefix, in any case', async () => {
-            const full: string = known.imageHash;
-            assert.match(full, /^sha256:[0-9a-f]{64}$/);
-            const bare = full.slice('sha256:'.length);
-            for (const value of [full, bare, bare.toUpperCase(), `sha256:${bare.toUpperCase()}`]) {
+            const bare: string = known.imageHash;
+            assert.match(bare, /^[0-9a-f]{64}$/);
+            for (const value of [bare, `sha256:${bare}`, bare.toUpperCase(), `SHA256:${bare.toUpperCase()}`]) {
                 assert.deepEqual(ids(await search(`hash=${value}`)), [known.id], value);
             }
         });
@@ -118,7 +117,7 @@ describe('GET /media search', () => {
 
         it('404s for a hash that is only on an unmounted row', async () => {
             const hash = 'ab'.repeat(32);
-            await db.run(`INSERT INTO Media (type, isMounted, imageHash, sourceID) VALUES ('Local', 0, ?, NULL)`, [`sha256:${hash}`]);
+            await db.run(`INSERT INTO Media (type, isMounted, imageHash, sourceID) VALUES ('Local', 0, ?, NULL)`, [hash]);
             await request(app).get(`/media?hash=${hash}`).expect(404);
         });
 
@@ -129,7 +128,7 @@ describe('GET /media search', () => {
         });
 
         it('returns [] when the hash exists but another filter rules it out', async () => {
-            await request(app).get(`/media?hash=${known.imageHash}&is_video=true`).expect(200, []);
+            await request(app).get(`/media?hash=${known.imageHash}&isVideo=true`).expect(200, []);
         });
     });
 
@@ -588,8 +587,8 @@ describe('GET /media with user data', () => {
             await request(app).get(`/media/${id[0]}?include=nope`).set('Authorization', bearer(tokens[A])).expect(400);
         });
         it('adds user data to an unmounted media node too, as defaults', async () => {
-            await db.run("INSERT INTO Media (type, isMounted, imageHash) VALUES ('Local', 0, 'sha256:unmounted-test')");
-            const { id: unmountedID } = await db.get("SELECT id FROM Media WHERE imageHash = 'sha256:unmounted-test'");
+            await db.run("INSERT INTO Media (type, isMounted, imageHash) VALUES ('Local', 0, 'unmounted-test')");
+            const { id: unmountedID } = await db.get("SELECT id FROM Media WHERE imageHash = 'unmounted-test'");
             const res = await request(app).get(`/media/${unmountedID}?include=user&apps=*`).set('Authorization', bearer(tokens[A])).expect(200);
             assert.deepEqual(res.body.user, valueOf({}, 0));
             assert.deepEqual(res.body.apps, {});
@@ -647,7 +646,7 @@ describe('/media and the token', () => {
         });
 
         it('serves the image files and thumbnails without a token', async () => {
-            const withThumbnail = media.find(entry => ['jpg', 'png'].includes(entry.extension) && entry.name !== 'not-an-image.png');
+            const withThumbnail = media.find(entry => ['jpg', 'png'].includes(entry.extension) && entry.name !== 'truncated.jpg');
             assert.ok(withThumbnail);
             const original = new URL(withThumbnail.imageURL).pathname;
             const preview = new URL(withThumbnail.previewURL).pathname;
@@ -656,7 +655,7 @@ describe('/media and the token', () => {
             await request(app).get(preview).expect(200).expect('Content-Type', 'image/webp');
             // and the same for every entry
             for (const entry of media) {
-                if (entry.name === 'not-an-image.png') {
+                if (entry.name === 'truncated.jpg') {
                     continue;
                 }
                 await request(app).get(new URL(entry.imageURL).pathname).expect(200);

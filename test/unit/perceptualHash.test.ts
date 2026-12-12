@@ -48,6 +48,7 @@ describe('hashBuffer', () => {
 
     it('throws for a file that is not an image', async () => {
         await assert.rejects(hashBuffer(await readFixture('not-an-image.png')));
+        await assert.rejects(hashBuffer(await readFixture('truncated.jpg')));
     });
 });
 
@@ -77,7 +78,7 @@ describe('perceptual hash job', () => {
         }
         const sceneA = hashes['scene-a.png'] ?? hashes['scene-a-copy.png'];
         assert.equal(sceneA, `${PHASH_PREFIX}${GOLDEN_PHASH16['scene-a.png']}`);
-        assert.equal(hashes['not-an-image.png'], UNHASHABLE);
+        assert.equal(hashes['truncated.jpg'], UNHASHABLE);
         assert.equal(hashes['2148362390_preview_success-small-flip.gif'], null);
         assert.equal(hashes['RsniFBN.mp4'], null);
         assert.deepEqual(job.status(), { state: 'idle', done: passes[0], total: passes[0] });

@@ -80,12 +80,12 @@ describe('parseMediaSearch', () => {
 
     it('parses every parameter together', () => {
         assert.deepEqual(
-            parseFilters({ name: 'roxa', extension: 'png', is_video: 'false', hash: HEX, tags: '["elf"]', count: '5' }),
+            parseFilters({ name: 'roxa', extension: 'png', isVideo: 'false', hash: HEX, tags: '["elf"]', count: '5' }),
             {
                 name: 'roxa',
                 extensions: ['png'],
                 isVideo: false,
-                hash: `sha256:${HEX}`,
+                hash: HEX,
                 tags: [[{ name: 'elf', negated: false }]],
                 count: 5,
             }
@@ -141,28 +141,28 @@ describe('parseMediaSearch', () => {
         }
     });
 
-    describe('is_video', () => {
+    describe('isVideo', () => {
         it('accepts true and false', () => {
-            assert.deepEqual(parseFilters({ is_video: 'true' }), { isVideo: true });
-            assert.deepEqual(parseFilters({ is_video: 'false' }), { isVideo: false });
+            assert.deepEqual(parseFilters({ isVideo: 'true' }), { isVideo: true });
+            assert.deepEqual(parseFilters({ isVideo: 'false' }), { isVideo: false });
         });
         for (const bad of ['yes', '1', 'TRUE', 'True']) {
             it(`400s on ${bad}`, () => {
-                assert.throws(() => parseFilters({ is_video: bad }), is400);
+                assert.throws(() => parseFilters({ isVideo: bad }), is400);
             });
         }
     });
 
     describe('hash', () => {
-        it('normalizes a prefixed hash', () => {
-            assert.deepEqual(parseFilters({ hash: `sha256:${HEX}` }), { hash: `sha256:${HEX}` });
+        it('drops the prefix from a prefixed hash', () => {
+            assert.deepEqual(parseFilters({ hash: `sha256:${HEX}` }), { hash: HEX });
         });
-        it('adds the prefix to a bare hash', () => {
-            assert.deepEqual(parseFilters({ hash: HEX }), { hash: `sha256:${HEX}` });
+        it('keeps a bare hash', () => {
+            assert.deepEqual(parseFilters({ hash: HEX }), { hash: HEX });
         });
         it('lowercases an uppercase hash', () => {
-            assert.deepEqual(parseFilters({ hash: HEX.toUpperCase() }), { hash: `sha256:${HEX}` });
-            assert.deepEqual(parseFilters({ hash: `SHA256:${HEX.toUpperCase()}` }), { hash: `sha256:${HEX}` });
+            assert.deepEqual(parseFilters({ hash: HEX.toUpperCase() }), { hash: HEX });
+            assert.deepEqual(parseFilters({ hash: `SHA256:${HEX.toUpperCase()}` }), { hash: HEX });
         });
         const bad: [string, string][] = [
             ['not hex', 'nothex'],
@@ -377,7 +377,7 @@ describe('serializeMediaSearch and savedQueryToRaw', () => {
     });
 
     it('normalizes the hash', () => {
-        assert.deepEqual(roundTrip({ hash: HEX.toUpperCase() }), { hash: `sha256:${HEX}` });
+        assert.deepEqual(roundTrip({ hash: HEX.toUpperCase() }), { hash: HEX });
     });
 
     it('normalizes ranges and lists', () => {
@@ -390,14 +390,14 @@ describe('serializeMediaSearch and savedQueryToRaw', () => {
 
     it('round-trips every field together', () => {
         const saved = roundTrip({
-            name: 'roxa', extension: 'jpeg', is_video: 'false', hash: HEX, tags: '["elf",["a","-b"]]', count: '7',
+            name: 'roxa', extension: 'jpeg', isVideo: 'false', hash: HEX, tags: '["elf",["a","-b"]]', count: '7',
             reaction: 'dislike', rating: '1-2,none', picks: '3-', views: '0-9', chances: '2-',
             sort: 'rating',
         });
         assert.deepEqual(Object.keys(saved).sort(), [
-            'chances', 'count', 'extension', 'hash', 'is_video', 'name', 'picks', 'rating', 'reaction', 'sort', 'tags', 'views',
+            'chances', 'count', 'extension', 'hash', 'isVideo', 'name', 'picks', 'rating', 'reaction', 'sort', 'tags', 'views',
         ]);
-        assert.equal(saved.is_video, 'false');
+        assert.equal(saved.isVideo, 'false');
         assert.equal(saved.count, '7');
     });
 

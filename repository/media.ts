@@ -33,40 +33,31 @@ const populateMediaFromSource = async (sourceTable: string, db) => {
     console.log('creating media nodes for new image hashes from', sourceTable);
 
     const query = `
-        INSERT INTO ${tableName} (type, isMounted, imageHash, sourceID, mediaCollectionID, userDataID)
-        SELECT ?, 1, imageHash, MIN(id), NULL, NULL
+        INSERT INTO ${tableName} (type, isMounted, imageHash, sourceID)
+        SELECT ?, 1, imageHash, MIN(id)
         FROM ${sourceTable}
         WHERE imageHash NOT IN (SELECT imageHash FROM ${tableName})
         GROUP BY imageHash;
     `;
 
-    try {
-        const result = await db.run(query, [sourceTable]);
-        console.log(`Created ${result.changes} media nodes from ${sourceTable}`);
-    }
-    catch (err) {
-        console.error('Error populating media from source:', err.message);
-    }
+    const result = await db.run(query, [sourceTable]);
+    console.log(`Created ${result.changes} media nodes from ${sourceTable}`);
 }
 
-/* Links Local rows to the Media row with the same image hash. Rows with no match keep mediaID = -1. */
+/* Links Local rows to the Media row with the same image hash. Rows with no match keep mediaID NULL. */
 const syncUnlinkedLocalNodes = async (db) => {
-    try {
-        const query = `
-            UPDATE Local
-            SET mediaID = (
-                SELECT Media.id
-                FROM Media
-                WHERE Media.imageHash = Local.imageHash
-            )
-            WHERE Local.mediaID = -1
-              AND EXISTS (SELECT 1 FROM Media WHERE Media.imageHash = Local.imageHash);
-        `;
-        const result = await db.run(query);
-        console.log(`Linked ${result.changes} local nodes to media.`);
-    } catch (err) {
-        console.error('Error synchronizing unlinked local nodes:', err.message);
-    }
+    const query = `
+        UPDATE Local
+        SET mediaID = (
+            SELECT Media.id
+            FROM Media
+            WHERE Media.imageHash = Local.imageHash
+        )
+        WHERE Local.mediaID IS NULL
+          AND EXISTS (SELECT 1 FROM Media WHERE Media.imageHash = Local.imageHash);
+    `;
+    const result = await db.run(query);
+    console.log(`Linked ${result.changes} local nodes to media.`);
 };
 
 /**
@@ -157,7 +148,7 @@ const getMedia = async (db, search: MediaSearch = {}, userID?: number, withUserC
     const rankColumn = withRank || sort === 'rank' ? `, ${rankScoreSQL('Media.id')} AS rankScore` : '';
     const selectParams: unknown[] = rankColumn ? rankScoreParams(userID) : [];
 
-    // name, extension and is_video match the representative file (Media.sourceID) only, not every duplicate
+    // name, extension and isVideo match the representative file (Media.sourceID) only, not every duplicate
     // behind the row. That's documented in README.md; searching all files is a planned option.
     if (search.name !== undefined) {
         // LIKE folds case for ASCII letters only
@@ -170,7 +161,7 @@ const getMedia = async (db, search: MediaSearch = {}, userID?: number, withUserC
     }
     if (search.isVideo !== undefined) {
         // BOOL has NUMERIC affinity, so the JS booleans written by insertLocalNodes are stored as 1/0
-        where.push('Local.is_video = ?');
+        where.push('Local.isVideo = ?');
         params.push(search.isVideo ? 1 : 0);
     }
     if (search.hash !== undefined) {
@@ -217,7 +208,7 @@ const getMedia = async (db, search: MediaSearch = {}, userID?: number, withUserC
 
     return db.all(`
         SELECT Media.id AS id, Media.imageHash, ${TAGS_COLUMN},
-               Local.name, Local.extension, Local.is_video, Local.imageURL, Local.source,
+               Local.name, Local.extension, Local.isVideo, Local.imageURL, Local.source,
                Local.width, Local.height${userColumns}${rankColumn}
         FROM ${tableName}
         JOIN Local ON Local.id = Media.sourceID
@@ -248,7 +239,7 @@ const synchronizeMedia = async (db, reset: boolean = true) => {
 const getMediaById = async (db, id: number) => {
     return db.get(`
         SELECT Media.id AS id, Media.imageHash, ${TAGS_COLUMN}, Media.isMounted,
-               Local.name, Local.extension, Local.is_video, Local.imageURL, Local.source,
+               Local.name, Local.extension, Local.isVideo, Local.imageURL, Local.source,
                Local.width, Local.height
         FROM ${tableName}
         LEFT JOIN Local ON Local.id = Media.sourceID
@@ -265,7 +256,7 @@ const getMediaRowsByIds = async (db, ids: number[]) => {
     for (const idChunk of chunk(ids)) {
         rows.push(...await db.all(`
             SELECT Media.id AS id, Media.imageHash, ${TAGS_COLUMN}, Media.isMounted,
-                   Local.name, Local.extension, Local.is_video, Local.imageURL, Local.source,
+                   Local.name, Local.extension, Local.isVideo, Local.imageURL, Local.source,
                    Local.width, Local.height
             FROM ${tableName}
             LEFT JOIN Local ON Local.id = Media.sourceID
@@ -308,7 +299,7 @@ const getMediaByHash = async (db, imageHash: string) => {
 /* Creates a mounted Media row for a Local file, with the same column values populateMediaFromSource uses. Returns its id. */
 const insertMedia = async (db, imageHash: string, sourceID: number): Promise<number> => {
     const result = await db.run(
-        `INSERT INTO ${tableName} (type, isMounted, imageHash, sourceID, mediaCollectionID, userDataID) VALUES ('Local', 1, ?, ?, NULL, NULL)`,
+        `INSERT INTO ${tableName} (type, isMounted, imageHash, sourceID) VALUES ('Local', 1, ?, ?)`,
         [imageHash, sourceID]
     );
     return result.lastID;
@@ -335,7 +326,7 @@ const getMediaNeedingPerceptualHash = async (db, types: string[], prefix: string
         FROM ${tableName}
         JOIN Local ON Local.id = Media.sourceID
         WHERE Media.isMounted = 1
-          AND lower(Local.extension) IN (${placeholders})
+          AND Local.extension IN (${placeholders})
           AND (Media.perceptualHash IS NULL
                OR (Media.perceptualHash != ? AND substr(Media.perceptualHash, 1, ?) != ?))
         ORDER BY Media.id;
@@ -343,8 +334,8 @@ const getMediaNeedingPerceptualHash = async (db, types: string[], prefix: string
 }
 
 /*
- * The mounted Media rows the thumbnail job should look at: representative files of `types`, with a sha256 hash (the hex
- * names the thumbnail), except images the perceptual hash job found undecodable. Rows still NULL are included.
+ * The mounted Media rows the thumbnail job should look at: representative files of `types` (the hash names the
+ * thumbnail), except images the perceptual hash job found undecodable. Rows still NULL are included.
  */
 const getMediaNeedingThumbnail = async (db, types: string[], unhashable: string): Promise<{ id: number, imageHash: string, source: string }[]> => {
     const placeholders = types.map(() => '?').join(', ');
@@ -353,9 +344,8 @@ const getMediaNeedingThumbnail = async (db, types: string[], unhashable: string)
         FROM ${tableName}
         JOIN Local ON Local.id = Media.sourceID
         WHERE Media.isMounted = 1
-          AND lower(Local.extension) IN (${placeholders})
+          AND Local.extension IN (${placeholders})
           AND (Media.perceptualHash IS NULL OR Media.perceptualHash != ?)
-          AND Media.imageHash LIKE 'sha256:%'
         ORDER BY Media.id;
     `, [...types, unhashable]);
 }

@@ -1,9 +1,11 @@
 import * as assert from 'node:assert/strict';
 import { previewURL, thumbnailRelativePath, THUMBNAIL_SIZE } from '../../service/thumbnailSettings';
+import { currentBase } from '../../util/requestURL';
 
 const HEX = 'ab' + 'cd'.repeat(31);
-const HASH = `sha256:${HEX}`;
-const URL = 'http://localhost:3000/pics/file';
+const HASH = HEX;
+/* A stored path; previewURL makes it absolute on the current base (the fallback, outside a request). */
+const PATH = '/pics/file';
 
 describe('thumbnailRelativePath', () => {
     it('uses the first two hex characters as the folder', () => {
@@ -16,22 +18,24 @@ describe('previewURL', () => {
     for (const extension of ['jpg', 'jpeg', 'png', 'webp']) {
         it(`gives the thumbnail form for ${extension}`, () => {
             assert.equal(
-                previewURL(`${URL}.${extension}`, HASH, extension),
-                `http://localhost:3000/thumbnails/ab/${HEX}-${THUMBNAIL_SIZE}.webp`
+                previewURL(`${PATH}.${extension}`, HASH, extension),
+                `${currentBase()}/thumbnails/ab/${HEX}-${THUMBNAIL_SIZE}.webp`
             );
         });
     }
 
     for (const extension of ['gif', 'mp4', 'webm']) {
         it(`gives imageURL for ${extension}`, () => {
-            assert.equal(previewURL(`${URL}.${extension}`, HASH, extension), `${URL}.${extension}`);
+            assert.equal(previewURL(`${PATH}.${extension}`, HASH, extension), `${currentBase()}${PATH}.${extension}`);
         });
     }
 
-    it('gives imageURL for a hash that is not sha256', () => {
-        assert.equal(previewURL(`${URL}.png`, `phash16:${'0f'.repeat(32)}`, 'png'), `${URL}.png`);
-        assert.equal(previewURL(`${URL}.png`, '', 'png'), `${URL}.png`);
-        assert.equal(previewURL(`${URL}.png`, null, 'png'), `${URL}.png`);
+    it('gives imageURL for a malformed hash', () => {
+        assert.equal(previewURL(`${PATH}.png`, `sha256:${HEX}`, 'png'), `${currentBase()}${PATH}.png`);
+        assert.equal(previewURL(`${PATH}.png`, HEX.toUpperCase(), 'png'), `${currentBase()}${PATH}.png`);
+        assert.equal(previewURL(`${PATH}.png`, HEX.slice(2), 'png'), `${currentBase()}${PATH}.png`);
+        assert.equal(previewURL(`${PATH}.png`, '', 'png'), `${currentBase()}${PATH}.png`);
+        assert.equal(previewURL(`${PATH}.png`, null, 'png'), `${currentBase()}${PATH}.png`);
     });
 
     it('gives null for unmounted media', () => {

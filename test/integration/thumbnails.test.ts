@@ -9,7 +9,7 @@ import { createTestApp, deferred, FIXTURES_PATH } from '../helpers';
 const thumbnailPath = (entry): string => new URL(entry.previewURL).pathname;
 
 /* The hex in a /media entry's imageHash. */
-const hexOf = (entry): string => entry.imageHash.replace('sha256:', '');
+const hexOf = (entry): string => entry.imageHash;
 
 const findFiles = async (dir: string): Promise<string[]> => {
     const entries = await fs.readdir(dir, { recursive: true }).catch(() => [] as string[]);
@@ -94,7 +94,7 @@ describe('GET /thumbnails', () => {
 
     it('answers 404 for media whose files are not mounted', async () => {
         const hex = 'ab'.repeat(32);
-        await db.run(`INSERT INTO Media (type, isMounted, imageHash) VALUES ('local', 0, ?)`, [`sha256:${hex}`]);
+        await db.run(`INSERT INTO Media (type, isMounted, imageHash) VALUES ('local', 0, ?)`, [hex]);
         const res = await request(app).get(`/thumbnails/ab/${hex}-900.webp`).expect(404).expect('Content-Type', /json/);
         assert.match(res.body.error, /Not found/);
     });
@@ -106,10 +106,11 @@ describe('GET /thumbnails', () => {
     });
 
     it('redirects to the original when the source cannot be decoded, and writes nothing', async () => {
-        const entry = entryNamed('not-an-image.png');
+        const entry = entryNamed('truncated.jpg');
         const before = thumbnails.stats.generated;
         const res = await request(app).get(thumbnailPath(entry)).expect(302);
-        assert.equal(res.headers.location, entry.imageURL);
+        // each supertest request runs on its own port, so compare everything but the host
+        assert.equal(new URL(res.headers.location).pathname, new URL(entry.imageURL).pathname);
         assert.equal(res.headers['cache-control'], 'no-cache');
         assert.equal(thumbnails.stats.generated, before);
         await assert.rejects(fs.stat(thumbnails.pathFor(hexOf(entry), 900)));

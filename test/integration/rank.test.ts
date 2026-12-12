@@ -3,7 +3,7 @@ import request from 'supertest';
 import { createMultiUserApp, createTestApp, insertTagLink, bearer, tagsQuery } from '../helpers';
 import { FIXTURE_TAGS } from '../fixtures/tags';
 
-const NODE_KEYS = ['extension', 'height', 'id', 'imageHash', 'imageURL', 'is_video', 'name', 'previewURL', 'source', 'tags', 'width'];
+const NODE_KEYS = ['extension', 'height', 'id', 'imageHash', 'imageURL', 'isVideo', 'name', 'previewURL', 'source', 'tags', 'width'];
 const COMPARISON_KEYS = ['createdAt', 'id', 'left', 'result', 'right'];
 
 /* Asserts a 401 with the Bearer challenge. */
@@ -35,7 +35,7 @@ describe('/rank', () => {
         variant2 = byName('image-variant-2.jpg');
         roxanne = byName('Roxanne.webp');
         video = byName('RsniFBN.mp4');
-        pool = media.filter(entry => !entry.is_video && entry.tags.length >= 3).map(entry => entry.id);
+        pool = media.filter(entry => !entry.isVideo && entry.tags.length >= 3).map(entry => entry.id);
         assert.ok(pool.includes(beidou) && pool.includes(variant1) && pool.includes(variant2));
         assert.ok(!pool.includes(roxanne) && !pool.includes(video));
     });
@@ -90,7 +90,7 @@ describe('/rank', () => {
 
         it('409s when no pair can be made', async () => {
             await call('get', `/rank/matchup?${tagsQuery(['beidou'])}`).expect(409);
-            await call('get', '/rank/matchup?is_video=true').expect(409);
+            await call('get', '/rank/matchup?isVideo=true').expect(409);
         });
     });
 

@@ -9,7 +9,7 @@ import { createThumbnailJob, ThumbnailJob } from '../../service/thumbnailJob';
 import { THUMBNAIL_SIZE, THUMBNAIL_TYPES } from '../../service/thumbnailSettings';
 
 const exists = (file: string): Promise<boolean> => fs.stat(file).then(() => true, () => false);
-const hexOf = (imageHash: string): string => imageHash.replace('sha256:', '');
+const hexOf = (imageHash: string): string => imageHash;
 
 type FixtureRow = { id: number, name: string, extension: string, imageHash: string };
 /* Every Media row with its representative file's name and extension. */
@@ -19,7 +19,7 @@ const fixtureRows = async (db): Promise<FixtureRow[]> => db.all(`
 `);
 /* The rows the job should make a thumbnail for: decodable images of a thumbnail type. */
 const decodable = (rows: FixtureRow[]): FixtureRow[] =>
-    rows.filter(row => THUMBNAIL_TYPES.includes(row.extension) && row.name !== 'not-an-image.png');
+    rows.filter(row => THUMBNAIL_TYPES.includes(row.extension) && row.name !== 'truncated.jpg');
 const markUnhashable = (db, name: string) =>
     db.run("UPDATE Media SET perceptualHash = 'none' WHERE sourceID IN (SELECT id FROM Local WHERE name = ?)", [name]);
 const nextTick = () => new Promise(resolve => setImmediate(resolve));
@@ -50,7 +50,7 @@ describe('thumbnail job', () => {
             assert.equal(made, wanted.includes(row), row.name);
         }
         assert.equal(thumbnails.stats.generated, wanted.length);
-        // not-an-image.png isn't marked unhashable yet (the perceptual hash job hasn't run), so it was attempted and failed
+        // truncated.jpg isn't marked unhashable yet (the perceptual hash job hasn't run), so it was attempted and failed
         assert.deepEqual(passes, [wanted.length + 1]);
         assert.deepEqual(job.status(), { state: 'idle', done: wanted.length + 1, total: wanted.length + 1 });
     });
@@ -65,7 +65,7 @@ describe('thumbnail job', () => {
     });
 
     it('generates nothing on a pass with nothing missing, and goes straight to idle', async () => {
-        await markUnhashable(db, 'not-an-image.png');
+        await markUnhashable(db, 'truncated.jpg');
         const generated = thumbnails.stats.generated;
         passes.length = 0;
         job.trigger();
@@ -115,7 +115,7 @@ describe('thumbnail job and perceptual hashes', () => {
         try {
             const rows = await fixtureRows(db);
             await markUnhashable(db, 'checker-b.jpg');
-            await markUnhashable(db, 'not-an-image.png');
+            await markUnhashable(db, 'truncated.jpg');
             job.trigger();
             await job.whenIdle();
 
@@ -175,7 +175,7 @@ describe('thumbnail job and perceptual hashes', () => {
 
             assert.deepEqual(events, ['perceptual pass end', 'thumbnail pass work', 'thumbnail pass end']);
             assert.equal(unhashedAtFirstThumbnail, 0, 'every decodable image was hashed before the first thumbnail');
-            // the perceptual hash job marked not-an-image.png, so the thumbnail pass didn't try it
+            // the perceptual hash job marked truncated.jpg, so the thumbnail pass didn't try it
             const rows = await fixtureRows(db);
             assert.equal(thumbnails.stats.generated, decodable(rows).length);
             assert.deepEqual(wired.status(), { state: 'idle', done: decodable(rows).length, total: decodable(rows).length });

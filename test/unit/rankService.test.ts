@@ -286,6 +286,8 @@ describe('rankService', () => {
             await compare(alice, c, b);
             await withTransaction(db, async () => {
                 await deleteUserDataForMedia(db, a);
+                // a real media delete removes its tag links too; foreign keys refuse the delete otherwise
+                await db.run('DELETE FROM Media_Tags WHERE mediaID = ?', [a]);
                 await db.run('DELETE FROM Media WHERE id = ?', [a]);
             });
             assert.equal(await stale(alice), 1);
@@ -333,7 +335,7 @@ describe('rankService', () => {
             await rejectsStatus(getMatchup(db, alice, {}), 409, /fewer than 2/);
         });
 
-        it('never returns videos, and is_video=true gives an empty pool', async () => {
+        it('never returns videos, and isVideo=true gives an empty pool', async () => {
             const videos = await insertMountedTestMedia(db, 3, { isVideo: true });
             for (const [i, id] of videos.entries()) {
                 for (const tag of fiveTags(i)) {
@@ -346,7 +348,7 @@ describe('rankService', () => {
             const got = await getMatchup(db, alice, {});
             assert.ok(![got.left, got.right].some(id => videos.includes(id)));
             assert.ok([got.left, got.right].includes(image));
-            await rejectsStatus(getMatchup(db, alice, { is_video: 'true' }), 409);
+            await rejectsStatus(getMatchup(db, alice, { isVideo: 'true' }), 409);
         });
 
         it('respects GET /media filters and ignores sort and count', async () => {

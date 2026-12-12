@@ -4,6 +4,7 @@ import { getThumbnailSource } from '../repository/media';
 import { THUMBNAIL_SIZES, THUMBNAIL_TYPES } from '../service/thumbnailSettings';
 import { ThumbnailError, ThumbnailService } from '../service/thumbnailService';
 import { RETRY_AFTER_SECONDS } from './middleware';
+import { absoluteURL } from '../util/requestURL';
 
 const THUMBNAIL_PATH: RegExp = /^\/([0-9a-f]{2})\/([0-9a-f]{64})-([1-9]\d*)\.webp$/; // no leading zeros, so each thumbnail has exactly one URL
 
@@ -33,7 +34,7 @@ const thumbnailFallback = async (req: Request, res: Response, next: NextFunction
         throw createError(503, `Database failed to initialize: ${dbError?.message ?? 'unknown error'}`);
     }
 
-    const row = await getThumbnailSource(await db, `sha256:${hex}`);
+    const row = await getThumbnailSource(await db, hex);
     if (!row || !THUMBNAIL_TYPES.includes(row.extension)) {
         throw createError(404, `Not found: ${req.method} ${req.path}`);
     }
@@ -44,7 +45,7 @@ const thumbnailFallback = async (req: Request, res: Response, next: NextFunction
     } catch (err) {
         if (err instanceof ThumbnailError) {
             if (err.kind === 'decode') {
-                return res.set('Cache-Control', 'no-cache').redirect(302, row.imageURL);
+                return res.set('Cache-Control', 'no-cache').redirect(302, absoluteURL(row.imageURL));
             }
             throw createError(404, `Not found: ${req.method} ${req.path}`);
         }

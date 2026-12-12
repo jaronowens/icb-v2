@@ -61,8 +61,9 @@ describe('GET /tags', () => {
     });
 
     it('counts each Media row once, so duplicate files count as one', async () => {
-        // scene-a, scene-a-small, checker-b, gradient-c, not-an-image, transparent-corner and exif-rotated; scene-a-copy shares scene-a's row
-        await request(app).get('/tags/claude').expect(200, { name: 'claude', count: 7 });
+        // scene-a, scene-a-small, checker-b, gradient-c, truncated, upper-case, transparent-corner and exif-rotated;
+        // scene-a-copy shares scene-a's row
+        await request(app).get('/tags/claude').expect(200, { name: 'claude', count: 8 });
     });
 
     it('finds tags with namespaces, spaces and parentheses', async () => {
@@ -139,7 +140,7 @@ describe('PUT /tags/:tagName', () => {
 
     it('moves media that didn\'t have the target tag over to it', async () => {
         await request(app).put('/tags/potionomics').send({ name: 'claude' }).expect(200);
-        await request(app).get('/tags/claude').expect(200, { name: 'claude', count: 8 });
+        await request(app).get('/tags/claude').expect(200, { name: 'claude', count: 9 });
         assert.deepEqual((await entryNamed(app, 'Roxanne.webp')).tags, ['claude', 'roxanne']);
     });
 
@@ -177,7 +178,7 @@ describe('DELETE /tags/:tagName', () => {
     it('deletes the tag and unlinks its media', async () => {
         await request(app).delete('/tags/broken').expect(204);
         await request(app).get('/tags/broken').expect(404);
-        assert.deepEqual((await entryNamed(app, 'not-an-image.png')).tags, ['claude']);
+        assert.deepEqual((await entryNamed(app, 'truncated.jpg')).tags, ['claude']);
         assert.equal((await db.get('SELECT COUNT(*) AS n FROM Media_Tags WHERE tagID NOT IN (SELECT id FROM Tags)')).n, 0);
     });
 
@@ -225,7 +226,7 @@ describe('PUT /media/:id', () => {
     });
 
     it('tags unmounted media', async () => {
-        const { lastID } = await db.run(`INSERT INTO Media (type, isMounted, imageHash, sourceID) VALUES ('Local', 0, 'sha256:gone', NULL)`);
+        const { lastID } = await db.run(`INSERT INTO Media (type, isMounted, imageHash, sourceID) VALUES ('Local', 0, 'gone', NULL)`);
         const res = await put(lastID, tagsQuery(['kept'])).expect(200);
         assert.deepEqual([res.body.isMounted, res.body.tags], [false, ['kept']]);
     });

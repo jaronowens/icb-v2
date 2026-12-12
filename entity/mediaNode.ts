@@ -7,7 +7,7 @@ interface MediaNode {
     width: number | null; // NULL when the file can't be measured (videos, unreadable images)
     height: number | null;
     extension: string,
-    is_video: boolean;
+    isVideo: boolean;
     source: string;
     tags: string[]; // sorted by name, [] if it has none
     imageURL: string;
@@ -26,7 +26,7 @@ interface MediaFile {
     id: number;
     name: string;
     extension: string;
-    is_video: boolean;
+    isVideo: boolean;
     imageURL: string;
     previewURL: string; // a thumbnail for jpg/jpeg/png/webp, otherwise the same as imageURL
     source: string;

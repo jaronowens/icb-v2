@@ -12,17 +12,17 @@ const readLocalNodesForDirectory = async (db, directoryPath: string) => {
     );
 }
 
-/* Inserts new nodes as unlinked (mediaID = -1). Doesn't open its own transaction: the caller runs it inside one. */
+/* Inserts new nodes as unlinked (mediaID NULL). Doesn't open its own transaction: the caller runs it inside one. */
 const insertLocalNodes = async (db, localNodes: localFileNode[]) => {
     for (let i = 0; i < localNodes.length; i += CHUNK_SIZE) {
         const chunk = localNodes.slice(i, i + CHUNK_SIZE);
         const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
-        const query = `INSERT INTO ${tableName} (name, extension, is_video, directoryPath, source, imageURL, size, mtimeMs, imageHash, width, height, mediaID) VALUES ${placeholders}`;
+        const query = `INSERT INTO ${tableName} (name, extension, isVideo, directoryPath, source, imageURL, size, mtimeMs, imageHash, width, height, mediaID) VALUES ${placeholders}`;
 
         const values = chunk.flatMap(node => [
             node.name,
             node.extension,
-            node.is_video,
+            node.isVideo,
             node.directoryPath,
             node.source,
             node.imageURL,
@@ -31,7 +31,7 @@ const insertLocalNodes = async (db, localNodes: localFileNode[]) => {
             node.imageHash,
             node.width,
             node.height,
-            -1
+            null
         ]);
         await db.run(query, values);
     }
@@ -55,7 +55,7 @@ const runForEach = async <T>(db, query: string, items: T[], params: (item: T) =>
 /* Stores a re-hashed file's new hash, size, mtime, dimensions and URL, and unlinks it so it gets re-linked to Media. */
 const updateChangedLocalNodes = async (db, localNodes: localFileNode[]) => {
     await runForEach(db,
-        `UPDATE ${tableName} SET name = ?, imageURL = ?, imageHash = ?, size = ?, mtimeMs = ?, width = ?, height = ?, mediaID = -1 WHERE source = ?`,
+        `UPDATE ${tableName} SET name = ?, imageURL = ?, imageHash = ?, size = ?, mtimeMs = ?, width = ?, height = ?, mediaID = NULL WHERE source = ?`,
         localNodes,
         node => [node.name, node.imageURL, node.imageHash, node.size, node.mtimeMs, node.width, node.height, node.source]
     );
@@ -67,15 +67,6 @@ const updateLocalNodeURLs = async (db, localNodes: localFileNode[]) => {
         `UPDATE ${tableName} SET name = ?, imageURL = ? WHERE source = ?`,
         localNodes,
         node => [node.name, node.imageURL, node.source]
-    );
-}
-
-/* Stores dimensions for unchanged files that were never measured. */
-const updateLocalNodeDimensions = async (db, localNodes: localFileNode[]) => {
-    await runForEach(db,
-        `UPDATE ${tableName} SET width = ?, height = ? WHERE source = ?`,
-        localNodes,
-        node => [node.width, node.height, node.source]
     );
 }
 
@@ -108,7 +99,7 @@ const readLocalNodes = async (db) => {
 /* Every Local file linked to a Media row, lowest id (the representative) first. */
 const getLocalNodesForMedia = async (db, mediaID: number) => {
     return db.all(
-        `SELECT id, name, extension, is_video, imageURL, imageHash, source FROM ${tableName} WHERE mediaID = ? ORDER BY id`,
+        `SELECT id, name, extension, isVideo, imageURL, imageHash, source FROM ${tableName} WHERE mediaID = ? ORDER BY id`,
         [mediaID]
     );
 }
@@ -126,7 +117,6 @@ export {
     insertLocalNodes,
     updateChangedLocalNodes,
     updateLocalNodeURLs,
-    updateLocalNodeDimensions,
     deleteLocalNodes,
     deleteLocalNodesOutsideDirectories,
     readLocalNodes,
