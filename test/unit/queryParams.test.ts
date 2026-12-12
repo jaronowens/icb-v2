@@ -247,7 +247,7 @@ describe('parseMediaSearch: user-data filters', () => {
         });
     });
 
-    for (const name of ['picks', 'views'] as const) {
+    for (const name of ['picks', 'views', 'chances'] as const) {
         describe(name, () => {
             it('parses N, N-M and N-', () => {
                 assert.deepEqual(parseFilters({ [name]: '0' }), { [name]: [{ min: 0, max: 0 }] });
@@ -267,7 +267,7 @@ describe('parseMediaSearch: user-data filters', () => {
     }
 
     describe('sort', () => {
-        for (const sort of ['id', 'rating', 'picks', 'views']) {
+        for (const sort of ['id', 'rating', 'picks', 'views', 'chances']) {
             it(`accepts ${sort}`, () => {
                 assert.deepEqual(parseFilters({ sort }), { sort });
             });
@@ -378,16 +378,18 @@ describe('serializeMediaSearch and savedQueryToRaw', () => {
         assert.deepEqual(roundTrip({ rating: '3-3,none,4-' }), { rating: '3,none,4-' });
         assert.deepEqual(roundTrip({ picks: '2-5' }), { picks: '2-5' });
         assert.deepEqual(roundTrip({ views: '0' }), { views: '0' });
+        assert.deepEqual(roundTrip({ chances: '4-4,10-' }), { chances: '4,10-' });
         assert.deepEqual(roundTrip({ reaction: 'like,none,like' }), { reaction: 'like,none' });
     });
 
     it('round-trips every field together', () => {
         const saved = roundTrip({
             name: 'roxa', extension: 'jpeg', is_video: 'false', hash: HEX, tags: '["elf",["a","-b"]]', count: '7',
-            reaction: 'dislike', rating: '1-2,none', picks: '3-', views: '0-9', sort: 'rating',
+            reaction: 'dislike', rating: '1-2,none', picks: '3-', views: '0-9', chances: '2-',
+            sort: 'rating',
         });
         assert.deepEqual(Object.keys(saved).sort(), [
-            'count', 'extension', 'hash', 'is_video', 'name', 'picks', 'rating', 'reaction', 'sort', 'tags', 'views',
+            'chances', 'count', 'extension', 'hash', 'is_video', 'name', 'picks', 'rating', 'reaction', 'sort', 'tags', 'views',
         ]);
         assert.equal(saved.is_video, 'false');
         assert.equal(saved.count, '7');

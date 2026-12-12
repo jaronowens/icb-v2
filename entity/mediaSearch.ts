@@ -9,10 +9,10 @@ interface TagTerm {
 /* Outer array = AND, inner array = OR (a bare string in the query becomes a group of one). */
 type TagQuery = TagTerm[][];
 
-/* One item of a rating, picks or views filter: an inclusive range (max null = no upper bound), or 'none' (rating only). */
+/* One item of a rating, picks, views or chances filter: an inclusive range (max null = no upper bound), or 'none' (rating only). */
 type RangeItem = { min: number, max: number | null } | 'none';
 
-type MediaSort = 'id' | 'rating' | 'picks' | 'views';
+type MediaSort = 'id' | 'rating' | 'picks' | 'views' | 'chances';
 
 /* The parsed GET /media query parameters. A field that's left out doesn't filter. */
 interface MediaSearch {
@@ -27,6 +27,7 @@ interface MediaSearch {
     rating?: RangeItem[];
     picks?: RangeItem[];
     views?: RangeItem[];
+    chances?: RangeItem[];
     sort?: MediaSort; // left out means 'id'
 }
 

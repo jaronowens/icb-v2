@@ -41,10 +41,10 @@ describe('migrate', () => {
         assert.deepEqual(indexes.sort(), ['idx_collections_media_mediaID', 'idx_collections_user_position']);
     });
 
-    it('is at version 8, with the user-data tables (migration 8)', async () => {
-        assert.equal(CURRENT_VERSION, 8);
+    it('is at version 9, with the user-data tables (migration 8) and UserMedia.chances (migration 9)', async () => {
+        assert.equal(CURRENT_VERSION, 9);
         const columns = async (table: string) => (await db.all(`PRAGMA table_info(${table})`)).map(column => column.name);
-        assert.deepEqual(await columns('UserMedia'), ['userID', 'mediaID', 'rating', 'reaction', 'views', 'picks', 'createdAt', 'updatedAt']);
+        assert.deepEqual(await columns('UserMedia'), ['userID', 'mediaID', 'rating', 'reaction', 'views', 'picks', 'createdAt', 'updatedAt', 'chances']);
         assert.deepEqual(await columns('SavedSearches'), ['id', 'userID', 'name', 'description', 'query', 'position', 'createdAt', 'updatedAt']);
         assert.deepEqual(await columns('UserApps'), ['userID', 'appID', 'enabled', 'position', 'settings', 'createdAt', 'updatedAt']);
         assert.deepEqual(await columns('AppMediaData'), ['userID', 'appID', 'mediaID', 'data', 'updatedAt']);
@@ -52,7 +52,8 @@ describe('migrate', () => {
         const indexes = (await db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND (name LIKE 'idx_usermedia%' OR name LIKE 'idx_savedsearches%' OR name LIKE 'idx_appmediadata%')"))
             .map(row => row.name);
         assert.deepEqual(indexes.sort(), [
-            'idx_appmediadata_mediaID', 'idx_savedsearches_user_position', 'idx_usermedia_mediaID', 'idx_usermedia_user_picks',
+            'idx_appmediadata_mediaID', 'idx_savedsearches_user_position', 'idx_usermedia_mediaID', 'idx_usermedia_user_chances',
+            'idx_usermedia_user_picks',
             'idx_usermedia_user_rating', 'idx_usermedia_user_reaction', 'idx_usermedia_user_views',
         ]);
     });
@@ -67,7 +68,12 @@ describe('migrate', () => {
         await assert.rejects(insert(null, 'meh'), /CHECK/);
         await assert.rejects(insert(null, null, -1), /CHECK/);
         await assert.rejects(insert(null, null, 0, -1), /CHECK/);
+        await assert.rejects(
+            db.run('INSERT INTO UserMedia (userID, mediaID, chances, createdAt, updatedAt) VALUES (1, 2, -1, 0, 0)'),
+            /CHECK/
+        );
         await insert(0, 'like', 3, 2);
+        assert.equal((await db.get('SELECT chances FROM UserMedia WHERE userID = 1 AND mediaID = 1')).chances, 0, 'chances defaults to 0');
         await assert.rejects(insert(1, null), /UNIQUE/);
         await db.run("INSERT INTO SavedSearches (userID, name, query, position, createdAt, updatedAt) VALUES (1, 'Elves', '{}', 0, 0, 0)");
         await assert.rejects(
@@ -172,6 +178,36 @@ describe('migrate', () => {
             for (const table of ['UserMedia', 'SavedSearches', 'UserApps', 'AppMediaData', 'AppDocuments']) {
                 assert.equal((await old.get(`SELECT COUNT(*) AS n FROM ${table}`)).n, 0, table);
             }
+        } finally {
+            await old.close();
+        }
+    });
+
+    it('adds UserMedia.chances to a version 8 database, starting each row at its views (8 -> 9)', async () => {
+        const old = await open({ filename: ':memory:', driver: sqlite3.Database });
+        try {
+            await migrateTo(old, 8);
+            const before = [
+                { userID: 1, mediaID: 7, rating: 4, reaction: 'like', views: 12, picks: 3, createdAt: 5, updatedAt: 6 },
+                { userID: 1, mediaID: 8, rating: null, reaction: null, views: 0, picks: 0, createdAt: 5, updatedAt: 5 },
+                { userID: 2, mediaID: 7, rating: null, reaction: 'dislike', views: 4, picks: 0, createdAt: 7, updatedAt: 9 },
+            ];
+            for (const row of before) {
+                await old.run(
+                    `INSERT INTO UserMedia (userID, mediaID, rating, reaction, views, picks, createdAt, updatedAt)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+                    [row.userID, row.mediaID, row.rating, row.reaction, row.views, row.picks, row.createdAt, row.updatedAt]
+                );
+            }
+            await migrate(old);
+            assert.equal((await old.get('PRAGMA user_version')).user_version, CURRENT_VERSION);
+            const after = await old.all(
+                `SELECT userID, mediaID, rating, reaction, views, picks, createdAt, updatedAt, chances
+                 FROM UserMedia ORDER BY userID, mediaID`
+            );
+            assert.deepEqual(after, before.map(row => ({ ...row, chances: row.views })));
+            const index = await old.get("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_usermedia_user_chances'");
+            assert.ok(index, 'idx_usermedia_user_chances exists');
         } finally {
             await old.close();
         }

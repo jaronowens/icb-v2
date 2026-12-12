@@ -7,7 +7,7 @@ modular programs, installed per user, that take media as input and save data abo
 time what every app will need, so user data is split into tiers by **who needs to understand it**:
 
 1. **Core user data**: values the server filters, sorts or computes with. They get real columns. Right now that means
-   `rating`, `reaction`, `views` and `picks` per media, plus the user's **saved searches**.
+   `rating`, `reaction`, `views`, `chances` and `picks` per media, plus the user's **saved searches**.
 2. **App data**: values only the app that wrote them reads. The server stores them as JSON under the app's ID and
    doesn't interpret them. Examples are `session.viewed` and `session.liked`.
 3. **Features of their own**: data that needs logic on the server or is shared by several apps. Examples are
@@ -34,17 +34,21 @@ Each (user, media) pair can have:
 - `reaction`: `"like"`, `"dislike"`, or `null` for no reaction. This replaces the earlier `favorite` boolean so the
   user can send a "dislike" signal as well. "Favorite" can still be the front end's label for `"like"`.
 - `views`: how many times any app has shown this media to the user. Whole number, default `0`.
+- `chances`: how many times an app has shown this media in a way that let the user pick it. Whole number, default
+  `0`. Added by [specs/14-chances](../14-chances/spec.md): `views` counts every showing, so `picks / chances`, not
+  `picks / views`, is the pick rate. An app that offers a choice increments `views` and `chances` together; an app that
+  only displays media increments `views` alone.
 - `picks`: how many times the user has chosen this media in any app, e.g. liking it during a Session or picking it in
   a comparison game. Whole number, default `0`.
 
 `reaction` and `picks` are different signals. A reaction is a lasting opinion the user states. Picks count choices
 made in the moment. Media picked often but never explicitly liked is still telling the app something.
 
-`views` and `picks` only ever go up, by atomic increments. They add up every app, and each app keeps its own detailed
+`views`, `chances` and `picks` only ever go up, by atomic increments. They add up every app, and each app keeps its own detailed
 records, so they **can't be rebuilt** from one place. That's accepted for counts. If it ever isn't, the alternative is
 a core event log (one row per view or pick).
 
-A pair with no stored row reads as `{ rating: null, reaction: null, views: 0, picks: 0 }`. Clients never need to create rows. A row whose
+A pair with no stored row reads as `{ rating: null, reaction: null, views: 0, chances: 0, picks: 0 }`. Clients never need to create rows. A row whose
 values are all back at their defaults may be deleted.
 
 All writes to `UserMedia` go through a single service function, whichever route they come from. A future
@@ -55,12 +59,13 @@ like/dislike services, which take `true`, `false` or `null`.)
 ### Schema
 
 ```
-UserMedia (userID, mediaID, rating, reaction, views, picks, createdAt, updatedAt)   PRIMARY KEY (userID, mediaID)
+UserMedia (userID, mediaID, rating, reaction, views, picks, createdAt, updatedAt, chances)   PRIMARY KEY (userID, mediaID)
           rating:   INTEGER NULL CHECK (rating BETWEEN 0 AND 5)
           reaction: TEXT NULL CHECK (reaction IN ('like', 'dislike'))
           views:    INTEGER NOT NULL DEFAULT 0 CHECK (views >= 0)
           picks:    INTEGER NOT NULL DEFAULT 0 CHECK (picks >= 0)
-          index on (userID, reaction), (userID, rating), (userID, picks), (userID, views)
+          chances:  INTEGER NOT NULL DEFAULT 0 CHECK (chances >= 0)   -- migration 9 (specs/14-chances)
+          index on (userID, reaction), (userID, rating), (userID, picks), (userID, views), (userID, chances)
 ```
 
 `Media.userDataID` (migration 1) points the wrong way for multiple users and nothing reads it. Like
@@ -87,7 +92,7 @@ Saving a query validates it with the same parser `GET /media` uses (`400` on any
 stores it **normalized**: tag names normalized, `extension` lowercased, and so on. An empty `query` is allowed and
 means "all media".
 
-Saved searches are private to their owner. User-data filters (`rating`, `reaction`, `picks`, `views`) always apply
+Saved searches are private to their owner. User-data filters (`rating`, `reaction`, `picks`, `views`, `chances`) always apply
 to the user running the search.
 
 ### Tags in saved searches
@@ -158,8 +163,8 @@ install an app, and uninstalling doesn't delete data (see `DELETE` below).
 
 ### Core user data (`/user/media`)
 
-- `GET /user/media/:mediaID` returns `{ mediaID, rating, reaction, views, picks }`, or `404` if the media doesn't exist.
-- `PATCH /user/media` takes an array of `{ mediaID, rating?, reaction?, inc?: { views?, picks? } }` and applies them
+- `GET /user/media/:mediaID` returns `{ mediaID, rating, reaction, views, chances, picks }`, or `404` if the media doesn't exist.
+- `PATCH /user/media` takes an array of `{ mediaID, rating?, reaction?, inc?: { views?, chances?, picks? } }` and applies them
   all in one transaction. A field that's left out is unchanged, and `null` clears `rating` or `reaction`. The counters
   can only be changed through `inc`, by a positive whole number, applied atomically in SQL. If any media ID doesn't exist, or any value is invalid, nothing is applied
   and the response is `400` naming the bad entries. Returns the updated rows.
@@ -177,14 +182,14 @@ Image files and thumbnails are **not** affected. They're served as static files 
 
 The media routes gain:
 
-- `?include=user` adds `user: { rating, reaction, views, picks }` to each media node.
-- `?include=apps:session,trueskill` (or `apps:*`) adds `apps: { session: {...} }` with that user's app media data.
+- `?include=user` adds `user: { rating, reaction, views, chances, picks }` to each media node.
+- `?include=apps:session,quiz` (or `apps:*`) adds `apps: { session: {...} }` with that user's app media data.
 - New filters:
     - `reaction=like`, `reaction=dislike`, `reaction=none` (several can be combined with commas, e.g.
       `reaction=like,none` to hide disliked media)
     - `rating=3`, `rating=3-5`, `rating=none`
-    - `picks=3`, `picks=3-10`, `picks=3-` (at least 3); the same for `views`
-    - `sort=rating` (descending, unrated last), `sort=picks`, `sort=views` (descending), alongside the existing
+    - `picks=3`, `picks=3-10`, `picks=3-` (at least 3); the same for `views` and `chances`
+    - `sort=rating` (descending, unrated last), `sort=picks`, `sort=views`, `sort=chances` (descending), alongside the existing
       ordering
 
 The server doesn't filter or sort on **app** data. An app that needs to search its own data lists it with
@@ -241,7 +246,9 @@ Another user's saved search returns `404`, the same as one that doesn't exist.
   user data so as little as possible is lost:
     - `rating`: the higher one
     - `reaction`: the surviving row's if it has one, otherwise the other row's
-    - `views`, `picks`: summed
+    - `views`, `chances`, `picks`: summed
+    - tag-ranking comparisons ([specs/trueskill](../trueskill/claude-spec.md), decision F): pointed at the surviving
+      item, and any that would then compare an item with itself are deleted
     - app media data: kept from the surviving row and **not** merged, since the server doesn't know whether an app's
       values should be summed or overwritten
     - collections and tags: outside this spec, handled by the merge feature
@@ -263,7 +270,8 @@ To check that the design covers the motivating case:
    query itself as well as the search ID, since the saved search can be edited or deleted later. The history is the source of truth for the
    Session counters.
 6. It then updates two sets of counters, one request each:
-   - `PATCH /user/media` with `inc: { views, picks }` for every media node shown. These are the core counters other
+   - `PATCH /user/media` with `inc: { views, chances, picks }`: a view and a chance for every media node shown (any
+     shown slide could be liked), and a pick for each liked one. These are the core counters other
      apps read.
    - `PATCH /apps/session/media` with `inc: { viewed, liked }`, Session's own counts. These are a cache: if they ever
      drift, Session can rebuild them from history by recounting and `set`ting them.
@@ -279,14 +287,14 @@ to exceed it splits its history record across several documents.
   users can't read or change each other's data.
 - In single-user mode, every route works without a token and acts as the default user.
 - Image files and thumbnails are still served without a token.
-- `GET /user/media/:id` for media the user has never touched returns `{ rating: null, reaction: null, views: 0, picks: 0 }`.
+- `GET /user/media/:id` for media the user has never touched returns `{ rating: null, reaction: null, views: 0, chances: 0, picks: 0 }`.
 - A batch `PATCH` with one invalid entry changes nothing and returns `400`.
-- Two concurrent `inc` requests on the same key both count, for both app data and `views` / `picks`.
-- `views` and `picks` can't be set directly, decreased, or incremented by a non-positive or fractional amount (`400`).
+- Two concurrent `inc` requests on the same key both count, for both app data and `views` / `chances` / `picks`.
+- `views`, `chances` and `picks` can't be set directly, decreased, or incremented by a non-positive or fractional amount (`400`).
 - `GET /apps/:appID/media` with no `ids` pages through all of the app's data, and every entry appears exactly once.
 - Uninstalling an app keeps its data; reinstalling shows the same data again; `?purge=true` removes it.
 - Invalid values (`rating: 6`, `rating: 2.5`, `reaction: "love"`) are rejected with `400`.
-- `GET /media?reaction=`, `?rating=`, `?picks=` and `?views=` filter correctly, `sort=picks|views|rating` orders
+- `GET /media?reaction=`, `?rating=`, `?picks=`, `?views=` and `?chances=` filter correctly, `sort=picks|views|chances|rating` orders
   correctly, and `include=user` / `include=apps:...` return the caller's data only.
 - Deleting a media node removes its user data and app media data.
 - A saved search with an invalid query is rejected with `400`. A saved query is stored normalized, and
@@ -301,9 +309,9 @@ to exceed it splits its history record across several documents.
 The build is planned in [implementation.md](implementation.md), which records the decisions made while planning. Where
 the build differs from this spec:
 
-- **Two include parameters.** `include=user` adds the `user` object. `apps=session,trueskill` (or `apps=*`) adds the
+- **Two include parameters.** `include=user` adds the `user` object. `apps=session,quiz` (or `apps=*`) adds the
   `apps` object. The spec's single `include` with `apps:` syntax is split into these two.
-- **Filters take comma lists.** `reaction`, `rating`, `picks` and `views` each accept several values, ORed together
+- **Filters take comma lists.** `reaction`, `rating`, `picks`, `views` and `chances` each accept several values, ORed together
   (for example `rating=none,4-`).
 - **`/tags` needs a token too.** The spec only covered `/media`.
 - **`GET /user/media?ids=` added.** Bulk read of core data for a list of media IDs, because `GET /media` can't filter

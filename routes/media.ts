@@ -23,9 +23,11 @@ const router = Router();
  *   rating    comma list, ORed, of N, N-M, N- (N or more) and none (unrated); N and M are 0 to 5, e.g. none,4-
  *   picks     comma list, ORed, of N, N-M and N-, whole numbers of 0 or more. Media you've never picked has 0
  *   views     the same as picks, for views
- *   sort      id (the default, ascending), or rating, picks or views: descending, ties by id, unrated last for rating
+ *   chances   the same as picks, for chances (times shown where the media could be picked)
+ *   sort      id (the default, ascending), or rating, picks, views or chances: descending, ties by id, unrated last
+ *             for rating
  *   count     a positive integer: at most this many items, from the start of the sort order
- *   include   user: add `user: { rating, reaction, views, picks }` (the caller's data) to each item
+ *   include   user: add `user: { rating, reaction, views, chances, picks }` (the caller's data) to each item
  *   apps      * or a comma list of app IDs: add `apps: { <appID>: {...} }` (the caller's app data) to each item.
  *             Every listed app appears, as {} with no data; * adds only the apps that have data
  */

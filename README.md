@@ -49,7 +49,7 @@ Compiled output lives only in `/build`, which is git-ignored and regenerated on 
 | `/collection/:id` | PUT | Partially updates a collection the current user owns. Someone else's public collection gives `403`. |
 | `/collection/order` | PUT | Sets the order of the current user's collections. Returns `204`. |
 | `/collection/:id` | DELETE | Deletes a collection the current user owns. Returns `204`. |
-| `/user/media/:mediaID` | GET | Returns the current user's rating, reaction, views and picks for one media node. |
+| `/user/media/:mediaID` | GET | Returns the current user's rating, reaction, views, chances and picks for one media node. |
 | `/user/media` | GET | Bulk read of the same data with `?ids=1,2,3`. |
 | `/user/media` | PATCH | Applies a batch of rating, reaction and counter changes. All or nothing. |
 | `/user/apps` | GET | Lists the current user's installed apps, in their order. |
@@ -89,11 +89,12 @@ Compiled output lives only in `/build`, which is git-ignored and regenerated on 
 | `rating`    | Comma list of `N` (exact), `N-M` (range), `N-` (at least N) or `none` (unrated), with N and M from 0 to 5. Items are ORed. |
 | `picks`     | Comma list of `N`, `N-M` or `N-`, where each is a whole number of 0 or more. Items are ORed. |
 | `views`     | Same format as `picks`. |
-| `sort`      | `id` (the default, ascending), `rating`, `picks` or `views`. The last three sort descending, with unrated media last for `rating`. Ties are broken by id, ascending. |
-| `include`   | `user` adds a `user` object to each item: `{ rating, reaction, views, picks }`. |
-| `apps`      | A comma list of app IDs, for example `session,trueskill`. Adds an `apps` object with each app's data for that media, as `{}` if it has none. `*` adds every app that has data for that media. |
+| `chances`   | Same format as `picks`. |
+| `sort`      | `id` (the default, ascending), `rating`, `picks`, `views` or `chances`. All but `id` sort descending, with unrated media last for `rating`. Ties are broken by id, ascending. |
+| `include`   | `user` adds a `user` object to each item: `{ rating, reaction, views, chances, picks }`. |
+| `apps`      | A comma list of app IDs, for example `session,quiz`. Adds an `apps` object with each app's data for that media, as `{}` if it has none. `*` adds every app that has data for that media. |
 
-The `reaction`, `rating`, `picks`, `views` and `sort` parameters use the caller's own user data. Media the user has no data for counts as unrated, with no reaction, 0 views and 0 picks. Different parameters combine with AND. Items within one comma list are ORed.
+The `reaction`, `rating`, `picks`, `views`, `chances` and `sort` parameters use the caller's own user data. Media the user has no data for counts as unrated, with no reaction and 0 for every counter. Different parameters combine with AND. Items within one comma list are ORed.
 
 For example, to get the top 20 liked or unrated media by picks:
 
@@ -104,14 +105,14 @@ GET /media?reaction=like,none&sort=picks&count=20
 `include` and `apps` work on `GET /media` and `GET /media/:id`, and can be combined:
 
 ```
-GET /media?include=user&apps=session,trueskill
+GET /media?include=user&apps=session,quiz
 ```
 
 Each item then looks like this, with the `user` and `apps` objects added to the usual fields:
 
 ```json
-{ "id": 7, "...": "...", "user": { "rating": 4, "reaction": "like", "views": 12, "picks": 3 },
-  "apps": { "session": { "viewed": 12, "liked": 3 }, "trueskill": {} } }
+{ "id": 7, "...": "...", "user": { "rating": 4, "reaction": "like", "views": 12, "chances": 10, "picks": 3 },
+  "apps": { "session": { "viewed": 12, "liked": 3 }, "quiz": {} } }
 ```
 
 **Authentication:** every `/media` route needs a token in the `Authorization: Bearer <token>` header in multi-user mode, including `GET /media/:id`, `POST`, `PUT` and `DELETE`. In single-user mode no token is needed. Image files (`/<directory name>/...`) and `/thumbnails` stay open, because `<img>` tags can't send a token. A missing, malformed, invalid or expired token gets `401`.
@@ -221,25 +222,27 @@ Outside single-user mode, `GET /user` and `PUT /user` need a token in the `Autho
 
 #### `/user/media`
 
-Core user data is what the server filters and sorts on: a rating (0 to 5), a reaction (`like` or `dislike`), and the `views` and `picks` counters, per user and media node. Media with no row counts as unrated, with no reaction and 0 views and 0 picks. Every route needs a token in multi-user mode (see [`/collection`](#collection) for how tokens work).
+Core user data is what the server filters and sorts on: a rating (0 to 5), a reaction (`like` or `dislike`), and the `views`, `chances` and `picks` counters, per user and media node. Media with no row counts as unrated, with no reaction and 0 for every counter.
+
+The three counters measure different things. `views` counts every time any app shows the media. `chances` counts only the times it was shown in a way that let the user pick it, and `picks` counts the times they did. An app that offers a choice adds to `views` and `chances` together; an app that only displays media adds to `views` alone. The pick rate is `picks / chances`, which clients work out themselves. The server doesn't require `picks ≤ chances ≤ views`, since apps may send the increments separately. Every route needs a token in multi-user mode (see [`/collection`](#collection) for how tokens work).
 
 | Endpoint | Body | Success | Errors |
 | -------- | ---- | ------- | ------ |
 | `GET /user/media/:mediaID` | | `200` one item | `400` bad ID, `401`, `404` no such media |
 | `GET /user/media?ids=1,2,3` | | `200` array of items, in the order asked | `400` bad or unknown ID, more than 5,000 IDs, `401` |
-| `PATCH /user/media` | a bare JSON array of `{ mediaID, rating?, reaction?, inc?: { views?, picks? } }` | `200` array of the updated items | `400` invalid entries, `401` |
+| `PATCH /user/media` | a bare JSON array of `{ mediaID, rating?, reaction?, inc?: { views?, chances?, picks? } }` | `200` array of the updated items | `400` invalid entries, `401` |
 
 Each item looks like this:
 
 ```json
-{ "mediaID": 7, "rating": 4, "reaction": "like", "views": 13, "picks": 3 }
+{ "mediaID": 7, "rating": 4, "reaction": "like", "views": 13, "chances": 11, "picks": 3 }
 ```
 
 **Field rules:**
 
 - `rating`: a whole number from 0 to 5, or `null` to clear it. Omitting it leaves it unchanged.
 - `reaction`: `like`, `dislike`, or `null` to clear it. Omitting it leaves it unchanged.
-- `inc.views` and `inc.picks`: whole numbers from 1 to 10,000 per entry, added to the stored value. The counters can only change through `inc`.
+- `inc.views`, `inc.chances` and `inc.picks`: whole numbers from 1 to 10,000 per entry, added to the stored value. The counters can only change through `inc`.
 - Each media ID can appear once per batch, and a batch can have at most 5,000 entries. Unknown keys give `400`.
 - Every entry is checked before anything is written. If any entry is bad, nothing is saved, and the `400`'s `error` message ends with a JSON list of up to 20 bad entries as `{ index, mediaID, error }`. Media IDs must name an existing media node, mounted or not.
 
@@ -319,7 +322,7 @@ curl -X PATCH http://localhost:<port>/apps/session/media \
 
 A saved search is a named query, owned by a user, that can be run again later. The route is singular, like `/collection`. Every route needs a token in multi-user mode. A search that belongs to someone else gets `404`, the same as one that doesn't exist.
 
-The query is a JSON object. It takes the same filters as `GET /media` (`name`, `extension`, `is_video`, `hash`, `tags`, `count`, `reaction`, `rating`, `picks`, `views`) plus `sort`. `tags` is a JSON array, and every other value is a string. `include` and `apps` aren't allowed in a saved query, because they're request options. The query is normalized when it's saved, so `jpeg` becomes `jpg`, tag names are cleaned up, and an empty `tags` is dropped. `unknownTags` lists any tags in the query that no longer exist. It's worked out when the search is read, and isn't stored.
+The query is a JSON object. It takes the same filters as `GET /media` (`name`, `extension`, `is_video`, `hash`, `tags`, `count`, `reaction`, `rating`, `picks`, `views`, `chances`) plus `sort`. `tags` is a JSON array, and every other value is a string. `include` and `apps` aren't allowed in a saved query, because they're request options. The query is normalized when it's saved, so `jpeg` becomes `jpg`, tag names are cleaned up, and an empty `tags` is dropped. `unknownTags` lists any tags in the query that no longer exist. It's worked out when the search is read, and isn't stored.
 
 | Endpoint | Body | Success | Errors |
 | -------- | ---- | ------- | ------ |
@@ -414,5 +417,7 @@ The features below are planned to be implemented. They are listed roughly in ord
 | User profiles                                                           | Optional profile system to associate user data and collections with different users.                                                                                                                                               | ✅            | [yes](specs/11-user-profiles/spec.md)      |
 | Collections                                                             | Add media to a collection that is saved to the database, then expose endpoints to manage that collection.                                                                                                                          | ✅            | [yes](specs/12-collections/spec.md)        |
 | User Data                                                               | Set media as favorites, and collect usage data on media. Expose endpoints to allow for user data to be changed by API requests with the proper permissions.                                                                        | ✅            | [yes](specs/13-user-data/spec.md)          |
+| Chances                                                                 | Add a `chances` counter (times media was shown where it could be picked) so pick rates aren't diluted by display-only views.                                                                                                       | ✅            | [yes](specs/14-chances/spec.md)            |
+| Trueskill/OpenSkill                                                     | Add endpoints to support learning a user's tag preferences by showing them two media items and asking which one they prefer.                                                                                                       | ❌            | [yes](specs/trueskill/claude-spec.md)      |
 | [Hydrus](https://hydrusnetwork.github.io/hydrus/index.html) Integration | Uses the [Hydrus Client API]([https://hydrusnetwork.github.io/hydrus/](https://hydrusnetwork.github.io/hydrus/client_api.html)) to sync ICB's state with Hydrus and allow for changes to relevant user data to also affect Hydrus. | ❌            | -                                          |
 

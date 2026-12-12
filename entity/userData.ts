@@ -2,12 +2,13 @@
 
 type Reaction = 'like' | 'dislike';
 
-/* A user's core data for one media node. A pair with no stored row reads as { null, null, 0, 0 }. */
+/* A user's core data for one media node. A pair with no stored row reads as { null, null, 0, 0, 0 }. */
 interface UserMediaData {
     mediaID: number;
     rating: number | null; // 0 to 5, null for unrated
     reaction: Reaction | null;
-    views: number;
+    views: number; // every time an app showed it
+    chances: number; // every time it was shown and could have been picked (specs/14-chances)
     picks: number;
 }
 
@@ -16,7 +17,7 @@ interface UserMediaChange {
     mediaID: number;
     rating?: number | null;
     reaction?: Reaction | null;
-    inc?: { views?: number; picks?: number };
+    inc?: { views?: number; chances?: number; picks?: number };
 }
 
 /* One entry of PATCH /apps/:appID/media. `set` shallow-merges (null removes a key); `inc` adds to numeric keys. */

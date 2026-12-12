@@ -397,9 +397,9 @@ describe('/search in multi-user mode', () => {
             search = async (query, name = `Run ${++count}`) => (await post(user, { name, query }).expect(201)).body.id;
             // user data to filter and sort on
             await call('patch', '/user/media', user, [
-                { mediaID: media[0].id, rating: 5, reaction: 'like', inc: { picks: 4, views: 1 } },
-                { mediaID: media[1].id, rating: 3, reaction: 'like', inc: { picks: 9 } },
-                { mediaID: media[2].id, reaction: 'dislike', inc: { views: 6 } },
+                { mediaID: media[0].id, rating: 5, reaction: 'like', inc: { picks: 4, views: 1, chances: 1 } },
+                { mediaID: media[1].id, rating: 3, reaction: 'like', inc: { picks: 9, chances: 12 } },
+                { mediaID: media[2].id, reaction: 'dislike', inc: { views: 6, chances: 3 } },
             ]).expect(200);
             await call('patch', '/apps/session/media', user, [{ mediaID: media[0].id, set: { seen: true } }]).expect(200);
         });
@@ -418,6 +418,8 @@ describe('/search in multi-user mode', () => {
                 [{ picks: '1-' , sort: 'picks' }, 'picks=1-&sort=picks'],
                 [{ sort: 'views', count: '2' }, 'sort=views&count=2'],
                 [{ sort: 'rating' }, 'sort=rating'],
+                [{ chances: '2-', sort: 'chances' }, 'chances=2-&sort=chances'],
+                [{ chances: '0,3' }, 'chances=0,3'],
                 [{ hash: media[0].imageHash }, `hash=${encodeURIComponent(media[0].imageHash)}`],
             ];
             for (const [query, qs] of cases) {
@@ -429,6 +431,8 @@ describe('/search in multi-user mode', () => {
         it('returns something for the saved filters, not everything', async () => {
             const id = await search({ reaction: 'like', sort: 'picks' });
             assert.deepEqual(ids(await media_(id)), [media[1].id, media[0].id]);
+            const byChances = await search({ chances: '1-', sort: 'chances' });
+            assert.deepEqual(ids(await media_(byChances)), [media[1].id, media[2].id, media[0].id]);
         });
 
         it('lays the request\'s parameters over the saved ones: a key replaces the saved key whole', async () => {

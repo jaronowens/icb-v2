@@ -2,8 +2,8 @@ import * as assert from 'node:assert/strict';
 import request from 'supertest';
 import { createTestApp, createMultiUserApp, insertTestMedia, deferred, bearer } from '../helpers';
 
-const KEYS = ['mediaID', 'picks', 'rating', 'reaction', 'views'];
-const untouched = (mediaID: number) => ({ mediaID, rating: null, reaction: null, views: 0, picks: 0 });
+const KEYS = ['chances', 'mediaID', 'picks', 'rating', 'reaction', 'views'];
+const untouched = (mediaID: number) => ({ mediaID, rating: null, reaction: null, views: 0, chances: 0, picks: 0 });
 
 /* Asserts a 401 with the Bearer challenge. */
 const expectUnauthorized = (test: request.Test) => test.expect(401).expect('WWW-Authenticate', 'Bearer');
@@ -20,7 +20,7 @@ describe('/user/media in single-user mode', () => {
         const id = media[0].id;
         await request(app).get(`/user/media/${id}`).expect(200, untouched(id));
         const patched = await request(app).patch('/user/media').send([{ mediaID: id, rating: 4, reaction: 'like', inc: { views: 1, picks: 2 } }]).expect(200);
-        assert.deepEqual(patched.body, [{ mediaID: id, rating: 4, reaction: 'like', views: 1, picks: 2 }]);
+        assert.deepEqual(patched.body, [{ mediaID: id, rating: 4, reaction: 'like', views: 1, chances: 0, picks: 2 }]);
         await request(app).get(`/user/media?ids=${id}`).expect(200, patched.body);
         // the data belongs to the default user
         const row = await db.get('SELECT u.username FROM UserMedia um JOIN Users u ON u.id = um.userID WHERE um.mediaID = ?', [id]);
@@ -83,15 +83,32 @@ describe('/user/media in multi-user mode', () => {
         it('sets and clears rating and reaction, increments views and picks, and returns the rows', async () => {
             const id = ids[1];
             let res = await patch([{ mediaID: id, rating: 3, reaction: 'like', inc: { views: 1, picks: 1 } }]).expect(200);
-            assert.deepEqual(res.body, [{ mediaID: id, rating: 3, reaction: 'like', views: 1, picks: 1 }]);
+            assert.deepEqual(res.body, [{ mediaID: id, rating: 3, reaction: 'like', views: 1, chances: 0, picks: 1 }]);
             res = await patch([{ mediaID: id, inc: { views: 4 } }]).expect(200);
-            assert.deepEqual(res.body, [{ mediaID: id, rating: 3, reaction: 'like', views: 5, picks: 1 }]);
+            assert.deepEqual(res.body, [{ mediaID: id, rating: 3, reaction: 'like', views: 5, chances: 0, picks: 1 }]);
             res = await patch([{ mediaID: id, reaction: 'dislike', rating: 0 }]).expect(200);
-            assert.deepEqual(res.body, [{ mediaID: id, rating: 0, reaction: 'dislike', views: 5, picks: 1 }]);
+            assert.deepEqual(res.body, [{ mediaID: id, rating: 0, reaction: 'dislike', views: 5, chances: 0, picks: 1 }]);
             res = await patch([{ mediaID: id, rating: null, reaction: null }]).expect(200);
-            assert.deepEqual(res.body, [{ mediaID: id, rating: null, reaction: null, views: 5, picks: 1 }]);
+            assert.deepEqual(res.body, [{ mediaID: id, rating: null, reaction: null, views: 5, chances: 0, picks: 1 }]);
             // what was written is what GET reads
             await get(`/user/media/${id}`).expect(200, res.body[0]);
+        });
+
+        it('increments chances on its own, returns it from every read, and never sets or lowers it', async () => {
+            const id = ids[5];
+            const user = 'lenny_face';
+            let res = await patch([{ mediaID: id, inc: { chances: 2 } }], user).expect(200);
+            assert.deepEqual(res.body, [{ mediaID: id, rating: null, reaction: null, views: 0, chances: 2, picks: 0 }]);
+            res = await patch([{ mediaID: id, inc: { views: 1, chances: 1, picks: 1 } }], user).expect(200);
+            assert.deepEqual(res.body, [{ mediaID: id, rating: null, reaction: null, views: 1, chances: 3, picks: 1 }]);
+            await get(`/user/media/${id}`, user).expect(200, res.body[0]);
+            await get(`/user/media?ids=${id}`, user).expect(200, res.body);
+            const node = (await get(`/media/${id}?include=user`, user).expect(200)).body;
+            assert.deepEqual(node.user, { rating: null, reaction: null, views: 1, chances: 3, picks: 1 });
+            for (const change of [{ chances: 5 }, { inc: { chances: 0 } }, { inc: { chances: -1 } }, { inc: { chances: 1.5 } }, { inc: { chances: 10001 } }]) {
+                await patch([{ mediaID: id, ...change }], user).expect(400);
+            }
+            await get(`/user/media/${id}`, user).expect(200, res.body[0]);
         });
 
         it('answers a batch in batch order', async () => {
@@ -151,8 +168,8 @@ describe('/user/media in multi-user mode', () => {
             const res = await get(`/user/media?ids=${asked.join(',')}`, user).expect(200);
             assert.deepEqual(res.body, [
                 untouched(ids[3]),
-                { mediaID: ids[0], rating: null, reaction: 'like', views: 0, picks: 0 },
-                { mediaID: ids[2], rating: 5, reaction: null, views: 0, picks: 0 },
+                { mediaID: ids[0], rating: null, reaction: 'like', views: 0, chances: 0, picks: 0 },
+                { mediaID: ids[2], rating: 5, reaction: null, views: 0, chances: 0, picks: 0 },
                 untouched(ids[1]),
             ]);
             const reversed = await get(`/user/media?ids=${[...asked].reverse().join(',')}`, user).expect(200);
@@ -180,20 +197,20 @@ describe('/user/media in multi-user mode', () => {
             await get(`/user/media/${id}`, second).expect(200, untouched(id));
             await get(`/user/media?ids=${id}`, second).expect(200, [untouched(id)]);
             await patch([{ mediaID: id, rating: 1, reaction: 'dislike', inc: { views: 1 } }], second).expect(200);
-            await get(`/user/media/${id}`, first).expect(200, { mediaID: id, rating: 5, reaction: 'like', views: 3, picks: 2 });
-            await get(`/user/media/${id}`, second).expect(200, { mediaID: id, rating: 1, reaction: 'dislike', views: 1, picks: 0 });
+            await get(`/user/media/${id}`, first).expect(200, { mediaID: id, rating: 5, reaction: 'like', views: 3, chances: 0, picks: 2 });
+            await get(`/user/media/${id}`, second).expect(200, { mediaID: id, rating: 1, reaction: 'dislike', views: 1, chances: 0, picks: 0 });
         });
     });
 
     describe('concurrency', () => {
-        it('counts every one of 25 concurrent PATCHes that increment picks and views', async () => {
+        it('counts every one of 25 concurrent PATCHes that increment picks, views and chances', async () => {
             const id = ids[9];
             const user = 'screenshot-lover';
             const results = await Promise.all(Array.from({ length: 25 }, () =>
-                patch([{ mediaID: id, inc: { picks: 1, views: 2 } }], user)
+                patch([{ mediaID: id, inc: { picks: 1, views: 2, chances: 3 } }], user)
             ));
             results.forEach(res => assert.equal(res.status, 200));
-            await get(`/user/media/${id}`, user).expect(200, { mediaID: id, rating: null, reaction: null, views: 50, picks: 25 });
+            await get(`/user/media/${id}`, user).expect(200, { mediaID: id, rating: null, reaction: null, views: 50, chances: 75, picks: 25 });
             // each response saw a distinct running total: no two requests read the same value
             const totals = results.map(res => res.body[0].picks).sort((a, b) => a - b);
             assert.deepEqual(totals, Array.from({ length: 25 }, (_, i) => i + 1));

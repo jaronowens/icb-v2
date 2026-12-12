@@ -1,5 +1,5 @@
 /*
- * A user's core data per media node: rating, reaction, views and picks (specs/13-user-data).
+ * A user's core data per media node: rating, reaction, views, chances and picks (specs/13-user-data, specs/14-chances).
  * Every function that acts for a user takes the caller, which the authenticate middleware puts on res.locals.user.
  */
 import createError from 'http-errors';
@@ -16,16 +16,17 @@ const MAX_INC = 10000;
 const MAX_REPORTED_BAD_ENTRIES = 20;
 const MAX_REPORTED_BAD_IDS = 20;
 const ENTRY_KEYS = ['mediaID', 'rating', 'reaction', 'inc'];
-const INC_KEYS = ['views', 'picks'];
+const INC_KEYS = ['views', 'chances', 'picks'];
 
 /* What a media node reads as for a user with no row for it. */
-const defaultData = (mediaID: number): UserMediaData => ({ mediaID, rating: null, reaction: null, views: 0, picks: 0 });
+const defaultData = (mediaID: number): UserMediaData => ({ mediaID, rating: null, reaction: null, views: 0, chances: 0, picks: 0 });
 
-const toData = (row: { mediaID: number, rating: number | null, reaction: Reaction | null, views: number, picks: number }): UserMediaData => ({
+const toData = (row: { mediaID: number, rating: number | null, reaction: Reaction | null, views: number, chances: number, picks: number }): UserMediaData => ({
     mediaID: row.mediaID,
     rating: row.rating,
     reaction: row.reaction,
     views: row.views,
+    chances: row.chances,
     picks: row.picks
 });
 
@@ -39,7 +40,7 @@ const readInOrder = async (db, user: CurrentUser, mediaIDs: number[]): Promise<U
 
 /**
  * The caller's data for each of `ids`, in the order given. Media they haven't touched read as unrated, no reaction,
- * 0 views and 0 picks. Throws a 400 if an id names no Media row (mounted or not).
+ * and 0 for every counter. Throws a 400 if an id names no Media row (mounted or not).
  */
 const getUserMedia = async (db, user: CurrentUser, ids: number[]): Promise<UserMediaData[]> => {
     const existing = await getExistingMediaIDs(db, ids);
@@ -86,7 +87,7 @@ const parseEntry = (entry: unknown, index: number): { mediaID: number, fields: U
     }
     if (raw.inc !== undefined) {
         if (typeof raw.inc !== 'object' || raw.inc === null || Array.isArray(raw.inc)) {
-            return bad('inc must be an object with views and/or picks');
+            return bad('inc must be an object with views, chances and/or picks');
         }
         const inc = raw.inc as Record<string, unknown>;
         for (const [key, value] of Object.entries(inc)) {
@@ -99,6 +100,9 @@ const parseEntry = (entry: unknown, index: number): { mediaID: number, fields: U
         }
         if (inc.views !== undefined) {
             fields.incViews = inc.views as number;
+        }
+        if (inc.chances !== undefined) {
+            fields.incChances = inc.chances as number;
         }
         if (inc.picks !== undefined) {
             fields.incPicks = inc.picks as number;
@@ -124,9 +128,9 @@ const badEntriesError = (bad: BadEntry[]) => {
  * PATCH /user/media: applies a batch of changes to the caller's data and returns the updated rows in batch order.
  *
  * This is the ONLY code that writes UserMedia. It is the hook point for a future Hydrus sync: anything that has to
- * react to or mirror rating, reaction, view or pick changes (pushing them to Hydrus, say) goes here, not in a route.
+ * react to or mirror rating, reaction or counter changes (pushing them to Hydrus, say) goes here, not in a route.
  *
- * `body` is a bare JSON array of at most 5,000 entries, `{ mediaID, rating?, reaction?, inc?: { views?, picks? } }`.
+ * `body` is a bare JSON array of at most 5,000 entries, `{ mediaID, rating?, reaction?, inc?: { views?, chances?, picks? } }`.
  * A field that's left out is unchanged, and null clears rating or reaction. Every entry is checked before anything is
  * written, and the writes share one transaction, so a bad batch changes nothing. Throws a 400 for a bad batch.
  */

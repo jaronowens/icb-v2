@@ -18,7 +18,7 @@ interface MediaNode {
 }
 
 /* The caller's core data for one media node, as include=user returns it. */
-type UserMediaValues = Pick<UserMediaData, 'rating' | 'reaction' | 'views' | 'picks'>;
+type UserMediaValues = Pick<UserMediaData, 'rating' | 'reaction' | 'views' | 'chances' | 'picks'>;
 
 /* One Local file behind a Media row. */
 interface MediaFile {

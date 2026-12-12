@@ -1,6 +1,6 @@
 /*
- * UserMedia: a user's rating, reaction, views and picks per media (specs/13-user-data). A pair with no row reads as
- * unrated, no reaction, 0 views and 0 picks, so callers fill the gaps. Only service/userMediaService.ts writes here.
+ * UserMedia: a user's rating, reaction, views, chances and picks per media (specs/13-user-data, specs/14-chances).
+ * A pair with no row reads as unrated, no reaction and 0 for every counter, so callers fill the gaps. Only service/userMediaService.ts writes here.
  * None of these open a transaction: the caller runs writes inside withTransaction.
  */
 import { chunk } from '../util/chunk';
@@ -12,19 +12,21 @@ type UserMediaRow = {
     rating: number | null,
     reaction: Reaction | null,
     views: number,
+    chances: number,
     picks: number,
     createdAt: number,
     updatedAt: number,
 };
 
 /**
- * What one write changes. `rating` and `reaction` are set when present (null clears them); `incViews` and `incPicks`
- * are added to the stored counters. A field that's left out is unchanged.
+ * What one write changes. `rating` and `reaction` are set when present (null clears them); `incViews`, `incChances`
+ * and `incPicks` are added to the stored counters. A field that's left out is unchanged.
  */
 type UserMediaFields = {
     rating?: number | null,
     reaction?: Reaction | null,
     incViews?: number,
+    incChances?: number,
     incPicks?: number,
 };
 
@@ -33,7 +35,7 @@ const getUserMediaRows = async (db, userID: number, mediaIDs: number[]): Promise
     const rows: UserMediaRow[] = [];
     for (const ids of chunk(mediaIDs)) {
         rows.push(...await db.all(
-            `SELECT userID, mediaID, rating, reaction, views, picks, createdAt, updatedAt
+            `SELECT userID, mediaID, rating, reaction, views, chances, picks, createdAt, updatedAt
              FROM UserMedia
              WHERE userID = ? AND mediaID IN (${ids.map(() => '?').join(', ')})`,
             [userID, ...ids]
@@ -50,7 +52,8 @@ const getUserMediaRows = async (db, userID: number, mediaIDs: number[]): Promise
 const upsertUserMedia = async (db, userID: number, mediaID: number, fields: UserMediaFields, now: number): Promise<void> => {
     // the inserted row doubles as the carrier for the new values: a counter's insert value is its increment
     const insertValues = [
-        userID, mediaID, fields.rating ?? null, fields.reaction ?? null, fields.incViews ?? 0, fields.incPicks ?? 0, now, now,
+        userID, mediaID, fields.rating ?? null, fields.reaction ?? null, fields.incViews ?? 0, fields.incChances ?? 0,
+        fields.incPicks ?? 0, now, now,
     ];
     const updates: string[] = ['updatedAt = excluded.updatedAt'];
     if (fields.rating !== undefined) {
@@ -62,12 +65,15 @@ const upsertUserMedia = async (db, userID: number, mediaID: number, fields: User
     if (fields.incViews !== undefined) {
         updates.push('views = UserMedia.views + excluded.views');
     }
+    if (fields.incChances !== undefined) {
+        updates.push('chances = UserMedia.chances + excluded.chances');
+    }
     if (fields.incPicks !== undefined) {
         updates.push('picks = UserMedia.picks + excluded.picks');
     }
     await db.run(
-        `INSERT INTO UserMedia (userID, mediaID, rating, reaction, views, picks, createdAt, updatedAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO UserMedia (userID, mediaID, rating, reaction, views, chances, picks, createdAt, updatedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (userID, mediaID) DO UPDATE SET ${updates.join(', ')}`,
         insertValues
     );

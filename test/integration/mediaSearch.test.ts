@@ -255,21 +255,21 @@ describe('GET /media with user data', () => {
     const B = 'photo_taker91';
     const NONE = 'lenny_face';
 
-    type Data = { rating?: number | null, reaction?: 'like' | 'dislike' | null, views?: number, picks?: number };
+    type Data = { rating?: number | null, reaction?: 'like' | 'dislike' | null, views?: number, chances?: number, picks?: number };
     // by position in `all` (id order)
     const dataA: Record<number, Data> = {
-        0: { rating: 5, reaction: 'like', picks: 3, views: 10 },
+        0: { rating: 5, reaction: 'like', picks: 3, views: 10, chances: 4 },
         1: { rating: 4, reaction: 'like', picks: 3, views: 0 },
-        2: { rating: 2, reaction: 'dislike', picks: 0, views: 5 },
-        3: { rating: 0, reaction: null, picks: 7, views: 1 },
+        2: { rating: 2, reaction: 'dislike', picks: 0, views: 5, chances: 2 },
+        3: { rating: 0, reaction: null, picks: 7, views: 1, chances: 9 },
         4: { rating: null, reaction: 'like', picks: 1, views: 0 },
     };
     const dataB: Record<number, Data> = {
         0: { rating: 1, reaction: 'dislike', picks: 1, views: 1 },
-        5: { rating: 5, reaction: 'like', picks: 9, views: 20 },
+        5: { rating: 5, reaction: 'like', picks: 9, views: 20, chances: 3 },
     };
     const valueOf = (table: Record<number, Data>, index: number) => ({
-        rating: null, reaction: null, views: 0, picks: 0, ...table[index],
+        rating: null, reaction: null, views: 0, chances: 0, picks: 0, ...table[index],
     });
 
     const as = (user: string) => (qs: string) => request(app).get(`/media${qs ? `?${qs}` : ''}`).set('Authorization', bearer(tokens[user]));
@@ -292,6 +292,9 @@ describe('GET /media with user data', () => {
                 }
                 if (data.picks) {
                     inc.picks = data.picks;
+                }
+                if (data.chances) {
+                    inc.chances = data.chances;
                 }
                 return { mediaID: id[Number(position)], rating: data.rating, reaction: data.reaction, ...(Object.keys(inc).length > 0 ? { inc } : {}) };
             });
@@ -363,19 +366,45 @@ describe('GET /media with user data', () => {
         });
     });
 
+    describe('chances', () => {
+        it('counts media with no row, or no chances, as 0', async () => {
+            assert.deepEqual(ids(await search('chances=0')), where(position => position === 1 || position === 4 || position >= 5));
+        });
+        it('matches a value, a range, an open range and a list, independently of views', async () => {
+            assert.deepEqual(ids(await search('chances=4')), at(0));
+            assert.deepEqual(ids(await search('chances=2-4')), at(0, 2));
+            assert.deepEqual(ids(await search('chances=5-')), at(3));
+            assert.deepEqual(ids(await search('chances=9,2')), at(2, 3));
+            // views=5 and chances=2 on the same item: each filter reads its own column
+            assert.deepEqual(ids(await search('views=5&chances=2')), at(2));
+            assert.deepEqual(ids(await search('views=5&chances=5')), []);
+        });
+        it('only looks at the caller\'s data', async () => {
+            assert.deepEqual(ids(await search('chances=3', B)), at(5));
+            assert.deepEqual(ids(await search('chances=1-', NONE)), []);
+        });
+        it('sort=chances puts the most chances first, with ties by id', async () => {
+            const got = ids(await search('sort=chances'));
+            assert.deepEqual(got.slice(0, 3), at(3, 0, 2));
+            assert.deepEqual(got.slice(3), where(position => position === 1 || position >= 4));
+            assert.deepEqual(ids(await search('sort=chances&count=1', B)), at(5));
+        });
+    });
+
     describe('a user with no UserMedia rows', () => {
         it('reads every media node as unrated, no reaction, 0 picks and 0 views', async () => {
             assert.deepEqual(ids(await search('rating=none', NONE)), id);
             assert.deepEqual(ids(await search('reaction=none', NONE)), id);
             assert.deepEqual(ids(await search('picks=0', NONE)), id);
             assert.deepEqual(ids(await search('views=0', NONE)), id);
+            assert.deepEqual(ids(await search('chances=0', NONE)), id);
             assert.deepEqual(ids(await search('reaction=like', NONE)), []);
             assert.deepEqual(ids(await search('rating=0-5', NONE)), []);
             assert.deepEqual(ids(await search('picks=1-', NONE)), []);
             assert.deepEqual(ids(await search('rating=none,4-&picks=0&reaction=none&views=0', NONE)), id);
         });
         it('sorts by id for every sort', async () => {
-            for (const sort of ['id', 'rating', 'picks', 'views']) {
+            for (const sort of ['id', 'rating', 'picks', 'views', 'chances']) {
                 assert.deepEqual(ids(await search(`sort=${sort}`, NONE)), id, sort);
             }
         });
@@ -449,7 +478,7 @@ describe('GET /media with user data', () => {
             assert.deepEqual(ids(got), id);
             got.forEach((entry, position) => {
                 assert.deepEqual(entry.user, valueOf(dataA, position), `position ${position}`);
-                assert.deepEqual(Object.keys(entry.user).sort(), ['picks', 'rating', 'reaction', 'views']);
+                assert.deepEqual(Object.keys(entry.user).sort(), ['chances', 'picks', 'rating', 'reaction', 'views']);
             });
         });
         it('shows each user their own data only', async () => {
@@ -570,7 +599,7 @@ describe('GET /media with user data', () => {
     describe('invalid user-data parameters', () => {
         for (const qs of [
             'rating=6', 'rating=-1', 'rating=3-1', 'rating=a', 'rating=1,,2', 'reaction=love', 'reaction=Like', 'reaction=',
-            'picks=none', 'views=none', 'picks=-1', 'views=x', 'picks=1&picks=2', 'rating[]=1', 'rating=none-',
+            'picks=none', 'views=none', 'chances=none', 'picks=-1', 'views=x', 'chances=1.5', 'chances=1&chances=2', 'picks=1&picks=2', 'rating[]=1', 'rating=none-',
         ]) {
             it(`400s on ${qs}`, async () => {
                 await as(A)(qs).expect(400);
@@ -649,7 +678,7 @@ describe('/media and the token', () => {
             await request(app).patch('/user/media').send([{ mediaID: id, rating: 3, reaction: 'like', inc: { picks: 2 } }]).expect(200);
             const got = (await request(app).get('/media?include=user&reaction=like&sort=picks').expect(200)).body;
             assert.deepEqual(got.map(entry => entry.id), [id]);
-            assert.deepEqual(got[0].user, { rating: 3, reaction: 'like', views: 0, picks: 2 });
+            assert.deepEqual(got[0].user, { rating: 3, reaction: 'like', views: 0, chances: 0, picks: 2 });
             await request(app).put(`/media/${id}?tags=${encodeURIComponent(JSON.stringify(['a']))}`).expect(200);
             await request(app).delete('/media').expect(501);
             await request(app).delete(`/media/${id}`).expect(501);

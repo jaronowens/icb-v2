@@ -90,7 +90,7 @@ const tagTermClause = (term: TagTerm): string => `${term.negated ? 'NOT ' : ''}E
             SELECT 1 FROM Media_Tags JOIN Tags ON Tags.id = Media_Tags.tagID
             WHERE Media_Tags.mediaID = Media.id AND Tags.name = ?)`;
 
-/* A rating, picks or views filter as one clause over `column`, which is already COALESCEd where a missing row counts as 0. */
+/* A rating, picks, views or chances filter as one clause over `column`, which is already COALESCEd where a missing row counts as 0. */
 const rangeClause = (column: string, item: { min: number, max: number | null }, params: unknown[]): string => {
     if (item.max === null) {
         params.push(item.min);
@@ -100,7 +100,7 @@ const rangeClause = (column: string, item: { min: number, max: number | null }, 
     return `${column} BETWEEN ? AND ?`;
 }
 
-/* A filter's items as one parenthesized OR. Media with no UserMedia row counts as unrated, no reaction, 0 picks and 0 views. */
+/* A filter's items as one parenthesized OR. Media with no UserMedia row counts as unrated, no reaction and 0 for every counter. */
 const rangeFilter = (column: string, items: RangeItem[], params: unknown[]): string => {
     const clauses = items.map(item => {
         if (item === 'none') {
@@ -118,6 +118,7 @@ const ORDER_BY: Record<MediaSort, string> = {
     rating: 'um.rating IS NULL, um.rating DESC, Media.id',
     picks: 'COALESCE(um.picks, 0) DESC, Media.id',
     views: 'COALESCE(um.views, 0) DESC, Media.id',
+    chances: 'COALESCE(um.chances, 0) DESC, Media.id',
 };
 
 /**
@@ -125,7 +126,8 @@ const ORDER_BY: Record<MediaSort, string> = {
  * for names and URLs, ordered by `search.sort` (id by default), then cut to `search.count`. With no filters it returns
  * every mounted row.
  * The user-data filters and sorts read the UserMedia rows of `userID`, which is then required. The join is only added
- * when they need it, or when `withUserColumns` asks for userRating, userReaction, userViews and userPicks on each row.
+ * when they need it, or when `withUserColumns` asks for userRating, userReaction, userViews,
+ * userChances and userPicks on each row.
  * Only fixed SQL text is interpolated: every value from `search` is bound.
  */
 const getMedia = async (db, search: MediaSearch = {}, userID?: number, withUserColumns: boolean = false) => {
@@ -135,7 +137,7 @@ const getMedia = async (db, search: MediaSearch = {}, userID?: number, withUserC
 
     const joinUser = withUserColumns || sort !== 'id'
         || search.reaction !== undefined || search.rating !== undefined
-        || search.picks !== undefined || search.views !== undefined;
+        || search.picks !== undefined || search.views !== undefined || search.chances !== undefined;
     if (joinUser && userID === undefined) {
         throw new Error('getMedia needs a userID for user-data filters, sorts and columns');
     }
@@ -144,7 +146,8 @@ const getMedia = async (db, search: MediaSearch = {}, userID?: number, withUserC
     const joinParams: unknown[] = joinUser ? [userID] : [];
     const userColumns = withUserColumns
         ? `, um.rating AS userRating, um.reaction AS userReaction,
-               COALESCE(um.views, 0) AS userViews, COALESCE(um.picks, 0) AS userPicks`
+               COALESCE(um.views, 0) AS userViews, COALESCE(um.chances, 0) AS userChances,
+               COALESCE(um.picks, 0) AS userPicks`
         : '';
 
     // name, extension and is_video match the representative file (Media.sourceID) only, not every duplicate
@@ -194,6 +197,9 @@ const getMedia = async (db, search: MediaSearch = {}, userID?: number, withUserC
     }
     if (search.views !== undefined) {
         where.push(rangeFilter('COALESCE(um.views, 0)', search.views, params));
+    }
+    if (search.chances !== undefined) {
+        where.push(rangeFilter('COALESCE(um.chances, 0)', search.chances, params));
     }
 
     let limit = '';

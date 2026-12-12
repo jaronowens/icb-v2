@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 
 /* Schema version, stored in PRAGMA user_version. Bump it and add an entry to `migrations` to change the schema. */
-const CURRENT_VERSION: number = 8;
+const CURRENT_VERSION: number = 9;
 
 /**
  * Migration `v` takes the database from version v - 1 to version v.
@@ -170,6 +170,14 @@ const migrations: Record<number, (db) => Promise<void>> = {
             createdAt INTEGER NOT NULL,
             updatedAt INTEGER NOT NULL,
             PRIMARY KEY (userID, appID, key))`);
+    },
+    // 8 -> 9: the chances counter (specs/14-chances): how many times media was shown where the user could pick it, the
+    // denominator of the pick rate. views stays the count of every showing. Existing rows start with chances = views,
+    // which is safe because no real database had used the counters before this migration.
+    9: async (db) => {
+        await db.run('ALTER TABLE UserMedia ADD COLUMN chances INTEGER NOT NULL DEFAULT 0 CHECK (chances >= 0)');
+        await db.run('UPDATE UserMedia SET chances = views');
+        await db.run('CREATE INDEX idx_usermedia_user_chances ON UserMedia(userID, chances)');
     },
 };
 

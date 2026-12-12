@@ -40,7 +40,7 @@ describe('userMediaService', () => {
 
     describe('getUserMedia', () => {
         it('returns the defaults for media the user hasn\'t touched', async () => {
-            assert.deepEqual(await getUserMedia(db, alice, [media[0]]), [{ mediaID: media[0], rating: null, reaction: null, views: 0, picks: 0 }]);
+            assert.deepEqual(await getUserMedia(db, alice, [media[0]]), [{ mediaID: media[0], rating: null, reaction: null, views: 0, chances: 0, picks: 0 }]);
         });
 
         it('keeps the order asked for and mixes touched and untouched media', async () => {
@@ -56,7 +56,7 @@ describe('userMediaService', () => {
 
         it('only reads the caller\'s rows', async () => {
             await applyUserMediaChanges(db, bob, [{ mediaID: media[0], rating: 5, inc: { views: 3 } }]);
-            assert.deepEqual((await getUserMedia(db, alice, [media[0]]))[0], { mediaID: media[0], rating: null, reaction: null, views: 0, picks: 0 });
+            assert.deepEqual((await getUserMedia(db, alice, [media[0]]))[0], { mediaID: media[0], rating: null, reaction: null, views: 0, chances: 0, picks: 0 });
         });
     });
 
@@ -64,21 +64,26 @@ describe('userMediaService', () => {
         it('sets and clears rating and reaction, keeping fields that are left out', async () => {
             const id = media[0];
             let [row] = await applyUserMediaChanges(db, alice, [{ mediaID: id, rating: 3, reaction: 'like' }]);
-            assert.deepEqual(row, { mediaID: id, rating: 3, reaction: 'like', views: 0, picks: 0 });
+            assert.deepEqual(row, { mediaID: id, rating: 3, reaction: 'like', views: 0, chances: 0, picks: 0 });
             [row] = await applyUserMediaChanges(db, alice, [{ mediaID: id, reaction: 'dislike' }]);
-            assert.deepEqual(row, { mediaID: id, rating: 3, reaction: 'dislike', views: 0, picks: 0 });
+            assert.deepEqual(row, { mediaID: id, rating: 3, reaction: 'dislike', views: 0, chances: 0, picks: 0 });
             [row] = await applyUserMediaChanges(db, alice, [{ mediaID: id, rating: null }]);
-            assert.deepEqual(row, { mediaID: id, rating: null, reaction: 'dislike', views: 0, picks: 0 });
+            assert.deepEqual(row, { mediaID: id, rating: null, reaction: 'dislike', views: 0, chances: 0, picks: 0 });
             [row] = await applyUserMediaChanges(db, alice, [{ mediaID: id, reaction: null, rating: 0 }]);
-            assert.deepEqual(row, { mediaID: id, rating: 0, reaction: null, views: 0, picks: 0 });
+            assert.deepEqual(row, { mediaID: id, rating: 0, reaction: null, views: 0, chances: 0, picks: 0 });
         });
 
-        it('increments views and picks, adding to what is there', async () => {
+        it('increments views, chances and picks, adding to what is there', async () => {
             const id = media[1];
             await applyUserMediaChanges(db, alice, [{ mediaID: id, inc: { views: 2 } }]);
-            await applyUserMediaChanges(db, alice, [{ mediaID: id, inc: { picks: 1, views: 3 } }]);
-            const [row] = await applyUserMediaChanges(db, alice, [{ mediaID: id, inc: { picks: 10000 } }]);
-            assert.deepEqual(row, { mediaID: id, rating: null, reaction: null, views: 5, picks: 10001 });
+            await applyUserMediaChanges(db, alice, [{ mediaID: id, inc: { picks: 1, views: 3, chances: 2 } }]);
+            const [row] = await applyUserMediaChanges(db, alice, [{ mediaID: id, inc: { picks: 10000, chances: 4 } }]);
+            assert.deepEqual(row, { mediaID: id, rating: null, reaction: null, views: 5, chances: 6, picks: 10001 });
+        });
+
+        it('creates a row from a chances increment alone, leaving the other counters at 0', async () => {
+            const [row] = await applyUserMediaChanges(db, alice, [{ mediaID: media[2], inc: { chances: 1 } }]);
+            assert.deepEqual(row, { mediaID: media[2], rating: null, reaction: null, views: 0, chances: 1, picks: 0 });
         });
 
         it('returns the rows in batch order and applies the whole batch', async () => {
@@ -200,6 +205,8 @@ describe('userMediaService', () => {
                 ['an empty entry', {}],
                 ['an empty inc', { inc: {} }],
                 ['a string inc value', { inc: { views: '1' } }],
+                ['chances set directly', { chances: 3 }],
+                ['a chances decrease', { inc: { chances: -1 } }],
             ] as [string, Record<string, unknown>][]) {
                 it(`rejects ${label}, writing nothing`, async () => {
                     await rejectsEntries(
@@ -230,8 +237,15 @@ describe('userMediaService', () => {
             });
         });
 
+        it('names every allowed inc key, chances included, when one is unknown', async () => {
+            await rejectsEntries(
+                applyUserMediaChanges(db, alice, [{ mediaID: media[0], inc: { clicks: 1 } }]),
+                [{ index: 0, mediaID: media[0], error: /allowed keys: views, chances, picks/ }]
+            );
+        });
+
         describe('inc limits', () => {
-            for (const key of ['views', 'picks']) {
+            for (const key of ['views', 'chances', 'picks']) {
                 for (const value of [0, -1, 1.5, 10001, '5', null, Infinity]) {
                     it(`rejects inc.${key} = ${String(value)}`, async () => {
                         await rejectsEntries(applyUserMediaChanges(db, alice, [{ mediaID: media[0], inc: { [key]: value } }]), [{ index: 0, mediaID: media[0], error: new RegExp(`inc.${key}`) }]);
@@ -258,8 +272,8 @@ describe('userMediaService', () => {
         });
 
         it('counts every increment of concurrent batches', async () => {
-            await Promise.all(Array.from({ length: 25 }, () => applyUserMediaChanges(db, alice, [{ mediaID: media[0], inc: { picks: 1, views: 2 } }])));
-            assert.deepEqual((await getUserMedia(db, alice, [media[0]]))[0], { mediaID: media[0], rating: null, reaction: null, views: 50, picks: 25 });
+            await Promise.all(Array.from({ length: 25 }, () => applyUserMediaChanges(db, alice, [{ mediaID: media[0], inc: { picks: 1, views: 2, chances: 3 } }])));
+            assert.deepEqual((await getUserMedia(db, alice, [media[0]]))[0], { mediaID: media[0], rating: null, reaction: null, views: 50, chances: 75, picks: 25 });
         });
     });
 

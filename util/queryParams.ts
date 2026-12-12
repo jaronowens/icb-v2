@@ -31,11 +31,11 @@ const parseJsonStringArray = (raw: unknown, name: string): string[] => {
 
 const MAX_TAG_TERMS = 100;
 // The filters and sort: what a saved search can store
-const SEARCH_PARAMS = ['name', 'extension', 'is_video', 'hash', 'tags', 'count', 'reaction', 'rating', 'picks', 'views', 'sort'];
+const SEARCH_PARAMS = ['name', 'extension', 'is_video', 'hash', 'tags', 'count', 'reaction', 'rating', 'picks', 'views', 'chances', 'sort'];
 // How results are returned. Not stored in saved searches, since they don't change which media match
 const INCLUDE_PARAMS = ['include', 'apps'];
 const MAX_RATING = 5;
-const SORTS: MediaSort[] = ['id', 'rating', 'picks', 'views'];
+const SORTS: MediaSort[] = ['id', 'rating', 'picks', 'views', 'chances'];
 /* App IDs the server keeps for itself. `order` would clash with PUT /user/apps/order. */
 const RESERVED_APP_IDS = ['core', 'user', 'order'];
 
@@ -167,7 +167,7 @@ const parseWholeNumber = (raw: string, name: string, limit?: number): number => 
 }
 
 /**
- * Parses a list of ranges for rating, picks or views. Items are ORed: `N`, `N-M` (inclusive), `N-` (N or more) and,
+ * Parses a list of ranges for rating, picks, views or chances. Items are ORed: `N`, `N-M` (inclusive), `N-` (N or more) and,
  * where `allowNone` is set, `none`. Throws a 400 for anything else, or for min above max.
  */
 const parseRangeList = (raw: string, name: string, allowNone: boolean, limit?: number): RangeItem[] => {
@@ -315,6 +315,9 @@ const parseMediaSearch = (
     if (query.views !== undefined) {
         search.views = parseRangeList(query.views as string, 'views', false);
     }
+    if (query.chances !== undefined) {
+        search.chances = parseRangeList(query.chances as string, 'chances', false);
+    }
     if (query.sort !== undefined) {
         search.sort = parseSort(query.sort as string);
     }
@@ -369,7 +372,7 @@ const serializeMediaSearch = (search: MediaSearch): SavedQuery => {
     if (search.reaction !== undefined) {
         query.reaction = search.reaction.join(',');
     }
-    for (const key of ['rating', 'picks', 'views'] as const) {
+    for (const key of ['rating', 'picks', 'views', 'chances'] as const) {
         if (search[key] !== undefined) {
             query[key] = search[key].map(serializeRange).join(',');
         }

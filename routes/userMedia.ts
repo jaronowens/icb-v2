@@ -15,14 +15,14 @@ import { parseIdList } from '../util/queryParams';
 // - PATCH /: apply a batch of changes (a bare JSON array) and answer with the updated rows.
 const router = Router();
 
-/* GET the user's data for a list of media: [{ mediaID, rating, reaction, views, picks }], in the order of ?ids=. */
+/* GET the user's data for a list of media: [{ mediaID, rating, reaction, views, chances, picks }], in the order of ?ids=. */
 router.get('/', authenticate, async (req, res) => {
     const db = await req.app.locals.db;
     const ids = parseIdList(req.query.ids, MAX_BATCH);
     res.json(await getUserMedia(db, res.locals.user, ids));
 });
 
-/* GET the user's data for one media node. Defaults (unrated, no reaction, 0, 0) for one they haven't touched. */
+/* GET the user's data for one media node. Defaults (unrated, no reaction, 0, 0, 0) for one they haven't touched. */
 router.get('/:mediaID', authenticate, async (req, res) => {
     const mediaID = parseId(req.params.mediaID as string);
     const db = await req.app.locals.db;
@@ -33,7 +33,7 @@ router.get('/:mediaID', authenticate, async (req, res) => {
     res.json(data);
 });
 
-/* PATCH a batch of changes: [{ mediaID, rating?, reaction?, inc?: { views?, picks? } }]. 200 with the updated rows. */
+/* PATCH a batch of changes: [{ mediaID, rating?, reaction?, inc?: { views?, chances?, picks? } }]. 200 with the updated rows. */
 router.patch('/', authenticate, async (req, res) => {
     const db = await req.app.locals.db;
     res.json(await applyUserMediaChanges(db, res.locals.user, req.body));

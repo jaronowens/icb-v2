@@ -73,8 +73,8 @@ const attachApps = async (db, user: CurrentUser, nodes: { id: number, apps?: Rec
 
 /**
  * GET /media: the mounted media matching the query parameters in `rawQuery` (see parseMediaSearch), in the order of
- * `sort` (id by default). `include=user` adds the caller's rating, reaction, views and picks to each node, and `apps=`
- * adds their app data. Throws a 400 for a malformed query, and a 404 for a hash that no mounted Media row has.
+ * `sort` (id by default). `include=user` adds the caller's rating, reaction, views, chances and picks to each node,
+ * and `apps=` adds their app data. Throws a 400 for a malformed query, and a 404 for a hash that no mounted Media row has.
  * A hash that exists but is ruled out by another filter gives [].
  */
 const searchMediaNodes = async (db, user: CurrentUser, rawQuery: Record<string, unknown>): Promise<MediaNode[]> => {
@@ -90,7 +90,8 @@ const searchMediaNodes = async (db, user: CurrentUser, rawQuery: Record<string, 
     const nodes = rows.map(row => {
         const node = toMediaNode(row);
         if (includes.user) {
-            node.user = { rating: row.userRating, reaction: row.userReaction, views: row.userViews, picks: row.userPicks };
+            node.user = { rating: row.userRating, reaction: row.userReaction, views: row.userViews, chances: row.userChances,
+                picks: row.userPicks };
         }
         return node;
     });
@@ -150,7 +151,7 @@ const getMediaDetail = async (db, user: CurrentUser | null, id: number, rawQuery
     }
     if (includes.user) {
         const [data] = await getUserMedia(db, user, [id]);
-        detail.user = { rating: data.rating, reaction: data.reaction, views: data.views, picks: data.picks };
+        detail.user = { rating: data.rating, reaction: data.reaction, views: data.views, chances: data.chances, picks: data.picks };
     }
     if (includes.apps !== null) {
         await attachApps(db, user, [detail], includes.apps);
