@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 
 /* Schema version, stored in PRAGMA user_version. Bump it and add an entry to `migrations` to change the schema. */
-const CURRENT_VERSION: number = 9;
+const CURRENT_VERSION: number = 10;
 
 /**
  * Migration `v` takes the database from version v - 1 to version v.
@@ -178,6 +178,43 @@ const migrations: Record<number, (db) => Promise<void>> = {
         await db.run('ALTER TABLE UserMedia ADD COLUMN chances INTEGER NOT NULL DEFAULT 0 CHECK (chances >= 0)');
         await db.run('UPDATE UserMedia SET chances = views');
         await db.run('CREATE INDEX idx_usermedia_user_chances ON UserMedia(userID, chances)');
+    },
+    // 9 -> 10: tag ranking (specs/trueskill). Comparisons are the source of truth; TagAffinities is a cache rebuilt from
+    // them; RankExclusions are the tags and namespaces a user leaves out; RankState says when a rebuild is due.
+    10: async (db) => {
+        await db.run(`CREATE TABLE Comparisons (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            userID INTEGER NOT NULL REFERENCES Users(id),
+            leftMediaID INTEGER NOT NULL REFERENCES Media(id),
+            rightMediaID INTEGER NOT NULL REFERENCES Media(id),
+            result TEXT NOT NULL CHECK (result IN ('left', 'right', 'draw')),
+            createdAt INTEGER NOT NULL,
+            CHECK (leftMediaID <> rightMediaID))`);
+        // id is also the replay order
+        await db.run('CREATE INDEX idx_comparisons_user ON Comparisons(userID, id)');
+        await db.run('CREATE INDEX idx_comparisons_pair ON Comparisons(userID, leftMediaID, rightMediaID)');
+        // for finding the comparisons a media item is in, when it's deleted or merged or one of its tags changes
+        await db.run('CREATE INDEX idx_comparisons_left ON Comparisons(leftMediaID)');
+        await db.run('CREATE INDEX idx_comparisons_right ON Comparisons(rightMediaID)');
+        // mu is the affinity; every tag starts at (0, 25/3)
+        await db.run(`CREATE TABLE TagAffinities (
+            userID INTEGER NOT NULL REFERENCES Users(id),
+            tagID INTEGER NOT NULL REFERENCES Tags(id),
+            mu REAL NOT NULL,
+            sigma REAL NOT NULL,
+            comparisons INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (userID, tagID))`);
+        await db.run('CREATE INDEX idx_tagaffinities_tag ON TagAffinities(tagID)');
+        // a pattern is a normalized tag name, or a namespace prefix ending in ':'
+        await db.run(`CREATE TABLE RankExclusions (
+            userID INTEGER NOT NULL REFERENCES Users(id),
+            pattern TEXT NOT NULL,
+            PRIMARY KEY (userID, pattern))`);
+        // modelVersion: the model constants the affinities were built with. stale: 1 when they must be rebuilt first
+        await db.run(`CREATE TABLE RankState (
+            userID INTEGER PRIMARY KEY REFERENCES Users(id),
+            modelVersion INTEGER NOT NULL,
+            stale INTEGER NOT NULL DEFAULT 0)`);
     },
 };
 

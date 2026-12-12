@@ -9,6 +9,7 @@ import { getExistingMediaIDs } from '../repository/collections';
 import { getUserMediaRows, upsertUserMedia, deleteUserMediaForMedia, deleteUserMediaForUser, UserMediaFields } from '../repository/userMedia';
 import { deleteAppMediaDataForMedia, deleteAppMediaDataForUser, deleteUserAppsForUser, deleteAppDocumentsForUser } from '../repository/apps';
 import { deleteSavedSearchesForUser } from '../repository/savedSearches';
+import { onMediaDeleted, deleteRankDataForUser } from './rankService';
 import { withTransaction } from '../util/transaction';
 
 const MAX_BATCH = 5000;
@@ -191,12 +192,15 @@ const applyUserMediaChanges = async (db, user: CurrentUser, body: unknown): Prom
 const deleteUserDataForMedia = async (db, mediaID: number): Promise<void> => {
     await deleteUserMediaForMedia(db, mediaID);
     await deleteAppMediaDataForMedia(db, mediaID);
+    // tag-ranking comparisons are kept, so history isn't rewritten; their users rebuild without them
+    await onMediaDeleted(db, mediaID);
 }
 
 /**
- * Removes everything a user owns in the user-data tables: core data, installed apps, app data, documents and saved
- * searches. Whoever deletes a user (service/userService.ts has no such function yet) must call this for them.
- * Collections belong to the collections code, which has to clear its own rows. Runs inside the caller's transaction,
+ * Removes everything a user owns in the user-data tables: core data, installed apps, app data, documents, saved
+ * searches and tag-ranking data. Whoever deletes a user (service/userService.ts has no such function yet) must call
+ * this for them. Collections belong to the collections code, which has to clear its own rows. Runs inside the
+ * caller's transaction,
  * like deleteUserDataForMedia.
  */
 const deleteUserDataForUser = async (db, userID: number): Promise<void> => {
@@ -205,6 +209,7 @@ const deleteUserDataForUser = async (db, userID: number): Promise<void> => {
     await deleteUserAppsForUser(db, userID);
     await deleteAppDocumentsForUser(db, userID);
     await deleteSavedSearchesForUser(db, userID);
+    await deleteRankDataForUser(db, userID);
 }
 
 export { getUserMedia, applyUserMediaChanges, deleteUserDataForMedia, deleteUserDataForUser, MAX_BATCH };

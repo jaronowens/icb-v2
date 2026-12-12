@@ -1,6 +1,7 @@
 /*
  * UserMedia: a user's rating, reaction, views, chances and picks per media (specs/13-user-data, specs/14-chances).
- * A pair with no row reads as unrated, no reaction and 0 for every counter, so callers fill the gaps. Only service/userMediaService.ts writes here.
+ * A pair with no row reads as unrated, no reaction and 0 for every counter, so callers fill the gaps. Only
+ * service/userMediaService.ts writes here.
  * None of these open a transaction: the caller runs writes inside withTransaction.
  */
 import { chunk } from '../util/chunk';

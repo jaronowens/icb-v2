@@ -70,6 +70,15 @@ Compiled output lives only in `/build`, which is git-ignored and regenerated on 
 | `/search/order` | PUT | Sets the order of the current user's saved searches. Returns `204`. |
 | `/search/:id` | DELETE | Deletes a saved search. Returns `204`. |
 | `/search/:id/media` | GET | Runs a saved search. Accepts the same query as `GET /media`, which overrides the saved values. |
+| `/rank/matchup` | GET | Returns two media to compare, chosen to teach the tag ranking the most. |
+| `/rank/comparisons` | POST | Records which of two media the user preferred, or a draw. Returns `201`. |
+| `/rank/comparisons` | GET | Lists the current user's comparisons, newest first. |
+| `/rank/comparisons/latest` | DELETE | Undoes the current user's newest comparison. |
+| `/rank/tags` | GET | Lists the current user's tag affinities. |
+| `/rank/exclusions` | GET | Returns the tags and namespaces the current user leaves out of ranking. |
+| `/rank/exclusions` | PUT | Replaces that list. Returns `204`. |
+| `/rank/rebuild` | POST | Rebuilds the current user's tag affinities from their comparisons. Returns `204`. |
+| `/rank/agreement` | GET | Compares rank scores with the current user's star ratings. |
 
 
 *Detailed usage descriptions of endpoints and their usage will go under the headers below as they are created.*
@@ -90,11 +99,11 @@ Compiled output lives only in `/build`, which is git-ignored and regenerated on 
 | `picks`     | Comma list of `N`, `N-M` or `N-`, where each is a whole number of 0 or more. Items are ORed. |
 | `views`     | Same format as `picks`. |
 | `chances`   | Same format as `picks`. |
-| `sort`      | `id` (the default, ascending), `rating`, `picks`, `views` or `chances`. All but `id` sort descending, with unrated media last for `rating`. Ties are broken by id, ascending. |
-| `include`   | `user` adds a `user` object to each item: `{ rating, reaction, views, chances, picks }`. |
+| `sort`      | `id` (the default, ascending), `rating`, `picks`, `views`, `chances` or `rank`. All but `id` sort descending, with unrated media last for `rating` and media with no rank score last for `rank`. Ties are broken by id, ascending. |
+| `include`   | A comma list of `user` and `rank`. `user` adds a `user` object to each item: `{ rating, reaction, views, chances, picks }`. `rank` adds `rankScore`, the caller's rank score (see [`/rank`](#rank)), or `null`. |
 | `apps`      | A comma list of app IDs, for example `session,quiz`. Adds an `apps` object with each app's data for that media, as `{}` if it has none. `*` adds every app that has data for that media. |
 
-The `reaction`, `rating`, `picks`, `views`, `chances` and `sort` parameters use the caller's own user data. Media the user has no data for counts as unrated, with no reaction and 0 for every counter. Different parameters combine with AND. Items within one comma list are ORed.
+The `reaction`, `rating`, `picks`, `views`, `chances` and `sort` parameters, and `include`, use the caller's own user data. Media the user has no data for counts as unrated, with no reaction and 0 for every counter. Different parameters combine with AND. Items within one comma list are ORed.
 
 For example, to get the top 20 liked or unrated media by picks:
 
@@ -360,6 +369,57 @@ curl -X POST http://localhost:<port>/search \
 curl "http://localhost:<port>/search/2/media?count=20&include=user" -H "Authorization: Bearer <token>"
 ```
 
+#### `/rank`
+
+Tag ranking learns which tags a user likes from which of two images they prefer. Each image is a team whose players are its tags, and the [OpenSkill](https://github.com/philihp/openskill.js) rating model (Plackett–Luce) updates an **affinity** for each tag after every answer. Affinities then give a **rank score** to any media item, including ones the user has never compared. The full design is in [specs/trueskill/claude-spec.md](specs/trueskill/claude-spec.md). Every route needs a token in multi-user mode, and all data is the caller's own.
+
+- **Affinity:** a tag's learned value. Every tag starts at 0 (neutral): positive means the user tends to pick media with the tag, negative means they tend to pass on it. `sigma` is how uncertain it still is, and shrinks with each comparison.
+- **Lower bound:** `affinity - 3 × sigma`. Orders tag lists, so a tag with one lucky win doesn't top them.
+- **Rank score:** the mean affinity of a media item's tags, with tags that have no affinity yet counting as 0. `null` when none of its tags has one.
+- **Comparisons** are the source of truth: affinities are rebuilt from them whenever a tag is merged or deleted, the exclusion list changes, or a comparison is undone. Tags on both images cancel out and don't change.
+- **Exclusions** are tag names, or namespace prefixes ending in `:` (like `meta:`), that take no part in ranking.
+- No `/rank` route changes `views`, `chances` or `picks`. The comparison app sends those through `PATCH /user/media`: one view and one chance for each image shown, and one pick for the winner.
+
+| Endpoint | Body | Success | Errors |
+| -------- | ---- | ------- | ------ |
+| `GET /rank/matchup` | | `200` `{ left, right, winProbability }` | `400` bad parameter, `401`, `404` unknown `search`, `409` no pair to compare |
+| `POST /rank/comparisons` | `{ left, right, result }` | `201` the stored comparison | `400` bad body or the same media twice, `401`, `404` unknown media |
+| `GET /rank/comparisons` | | `200` array of comparisons, newest first | `400` bad `count`, `401` |
+| `DELETE /rank/comparisons/latest` | | `200` the removed comparison | `401`, `404` nothing to undo |
+| `GET /rank/tags` | | `200` array of `{ name, affinity, sigma, lowerBound, comparisons }` | `400` bad parameter, `401` |
+| `GET /rank/exclusions` | | `200` `{ patterns }` | `401` |
+| `PUT /rank/exclusions` | `{ patterns: [...] }` | `204` | `400` bad pattern or more than 200, `401` |
+| `POST /rank/rebuild` | | `204` | `401` |
+| `GET /rank/agreement` | | `200` `{ items, correlation, aboveModel, belowModel }` | `400` bad `count`, `401` |
+
+**Parameters and fields:**
+
+- `GET /rank/matchup` takes the `GET /media` filters to narrow the pool, or `search=<id>` for a saved search, with any other filters laid over it. `sort` and `count` are ignored. `include` and `apps` work as on `GET /media` for the two nodes. The pool is images (never videos) with at least 3 tags that aren't excluded. Pairs the user has already compared never come back, and items from the last 20 matchups are avoided while there are others. `winProbability` is the predicted chance that `left` wins.
+- `result` is `left`, `right` or `draw`. A comparison is `{ id, left, right, result, createdAt }`, where `left` and `right` are media IDs.
+- `GET /rank/comparisons?count=<n>`: default 50, at most 1,000.
+- `GET /rank/tags?count=<n>&order=<order>&reverse=true`: `order` is `confident` (the default, by lower bound), `affinity` or `uncertain` (by sigma), each highest first. `reverse=true` flips it, so `order=affinity&reverse=true` lists the tags the user likes least. `count` defaults to 50, at most 1,000.
+- Exclusion patterns are normalized like tag names. Renaming a tag rewrites patterns that name it; merging rewrites them to the surviving tag. Patterns for deleted tags stay in the list, and prefixes are never rewritten.
+- `GET /rank/agreement?count=<n>` looks at the media the user has both rated and given a rank score. `correlation` is the Spearman correlation between the two (`null` with fewer than 10 items). `aboveModel` lists the media rated higher than their tags predict, `belowModel` lower, by the gap between their percentile ranks (`residual`, from -1 to 1). Up to `count` of each, default 10, at most 100.
+
+Matchups and comparisons look like this:
+
+```json
+{ "left": { "id": 7, "...": "..." }, "right": { "id": 9, "...": "..." }, "winProbability": 0.62 }
+{ "id": 12, "left": 7, "right": 9, "result": "left", "createdAt": 1765400000000 }
+```
+
+**Example:**
+
+```
+curl "http://localhost:<port>/rank/matchup?reaction=like,none&include=rank" -H "Authorization: Bearer <token>"
+
+curl -X POST http://localhost:<port>/rank/comparisons \
+  -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+  -d '{"left":7,"right":9,"result":"left"}'
+
+curl "http://localhost:<port>/media?sort=rank&include=rank&count=20" -H "Authorization: Bearer <token>"
+```
+
 #### `/hydrus`
 
 ### Available Commands
@@ -418,6 +478,6 @@ The features below are planned to be implemented. They are listed roughly in ord
 | Collections                                                             | Add media to a collection that is saved to the database, then expose endpoints to manage that collection.                                                                                                                          | ✅            | [yes](specs/12-collections/spec.md)        |
 | User Data                                                               | Set media as favorites, and collect usage data on media. Expose endpoints to allow for user data to be changed by API requests with the proper permissions.                                                                        | ✅            | [yes](specs/13-user-data/spec.md)          |
 | Chances                                                                 | Add a `chances` counter (times media was shown where it could be picked) so pick rates aren't diluted by display-only views.                                                                                                       | ✅            | [yes](specs/14-chances/spec.md)            |
-| Trueskill/OpenSkill                                                     | Add endpoints to support learning a user's tag preferences by showing them two media items and asking which one they prefer.                                                                                                       | ❌            | [yes](specs/trueskill/claude-spec.md)      |
+| Trueskill/OpenSkill                                                     | Add endpoints to support learning a user's tag preferences by showing them two media items and asking which one they prefer.                                                                                                       | ✅            | [yes](specs/trueskill/claude-spec.md)      |
 | [Hydrus](https://hydrusnetwork.github.io/hydrus/index.html) Integration | Uses the [Hydrus Client API]([https://hydrusnetwork.github.io/hydrus/](https://hydrusnetwork.github.io/hydrus/client_api.html)) to sync ICB's state with Hydrus and allow for changes to relevant user data to also affect Hydrus. | ❌            | -                                          |
 

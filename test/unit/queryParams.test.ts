@@ -267,7 +267,7 @@ describe('parseMediaSearch: user-data filters', () => {
     }
 
     describe('sort', () => {
-        for (const sort of ['id', 'rating', 'picks', 'views', 'chances']) {
+        for (const sort of ['id', 'rating', 'picks', 'views', 'chances', 'rank']) {
             it(`accepts ${sort}`, () => {
                 assert.deepEqual(parseFilters({ sort }), { sort });
             });
@@ -290,29 +290,35 @@ describe('parseMediaSearch: include and apps', () => {
     const includes = (query: Record<string, unknown>) => parseMediaSearch(query, { allowIncludes: true }).includes;
 
     it('defaults to no includes', () => {
-        assert.deepEqual(includes({}), { user: false, apps: null });
-        assert.deepEqual(includes({ name: 'x' }), { user: false, apps: null });
+        assert.deepEqual(includes({}), { user: false, rank: false, apps: null });
+        assert.deepEqual(includes({ name: 'x' }), { user: false, rank: false, apps: null });
     });
 
     it('parses include=user', () => {
-        assert.deepEqual(includes({ include: 'user' }), { user: true, apps: null });
+        assert.deepEqual(includes({ include: 'user' }), { user: true, rank: false, apps: null });
+    });
+
+    it('parses include=rank and a comma list of user and rank, in either order', () => {
+        assert.deepEqual(includes({ include: 'rank' }), { user: false, rank: true, apps: null });
+        assert.deepEqual(includes({ include: 'user,rank' }), { user: true, rank: true, apps: null });
+        assert.deepEqual(includes({ include: 'rank,user' }), { user: true, rank: true, apps: null });
     });
 
     it('400s on any other include', () => {
-        for (const bad of ['users', 'User', 'apps', 'user,apps']) {
+        for (const bad of ['users', 'User', 'apps', 'user,apps', 'Rank', 'user,', 'user,,rank', ',rank']) {
             assert.throws(() => includes({ include: bad }), is400);
         }
     });
 
     it('parses apps=* and a list of app IDs', () => {
-        assert.deepEqual(includes({ apps: '*' }), { user: false, apps: '*' });
-        assert.deepEqual(includes({ apps: 'session' }), { user: false, apps: ['session'] });
-        assert.deepEqual(includes({ apps: 'session,trueskill,session' }), { user: false, apps: ['session', 'trueskill'] });
+        assert.deepEqual(includes({ apps: '*' }), { user: false, rank: false, apps: '*' });
+        assert.deepEqual(includes({ apps: 'session' }), { user: false, rank: false, apps: ['session'] });
+        assert.deepEqual(includes({ apps: 'session,trueskill,session' }), { user: false, rank: false, apps: ['session', 'trueskill'] });
     });
 
     it('combines include and apps with filters', () => {
         const parsed = parseMediaSearch({ include: 'user', apps: 'a1', rating: '3-', sort: 'picks' }, { allowIncludes: true });
-        assert.deepEqual(parsed.includes, { user: true, apps: ['a1'] });
+        assert.deepEqual(parsed.includes, { user: true, rank: false, apps: ['a1'] });
         assert.deepEqual(parsed.search, { rating: [{ min: 3, max: null }], sort: 'picks' });
     });
 
@@ -335,7 +341,7 @@ describe('parseMediaSearch: include and apps', () => {
     it('still accepts the filters and sort when includes aren\'t allowed', () => {
         const parsed = parseMediaSearch({ reaction: 'like', sort: 'views', count: '3' }, { allowIncludes: false });
         assert.deepEqual(parsed.search, { reaction: ['like'], sort: 'views', count: 3 });
-        assert.deepEqual(parsed.includes, { user: false, apps: null });
+        assert.deepEqual(parsed.includes, { user: false, rank: false, apps: null });
     });
 });
 

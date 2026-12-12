@@ -7,6 +7,7 @@ import {
 import { mediaExists } from '../repository/media';
 import { withTransaction } from '../util/transaction';
 import { renameTagInSavedSearches } from './savedSearchService';
+import { onTagRenamed, beforeTagMerged, beforeTagDeleted } from './rankService';
 
 /**
  * The form every tag is stored and looked up in: trimmed, inner whitespace collapsed to one space, lowercased.
@@ -73,7 +74,8 @@ const createTag = async (db, rawName: unknown): Promise<{ tag: TagRef, created: 
 
 /**
  * Renames a tag. If another tag already has the new name, the two merge: every Media row linked to the old tag
- * is linked to the existing one instead, and the old tag is deleted. Saved searches that use the old name follow it.
+ * is linked to the existing one instead, and the old tag is deleted. Saved searches and ranking exclusions that use the
+ * old name follow it, and a merge marks the tag ranking of every user it affects for a rebuild.
  * Returns the tag the links end up on.
  */
 const renameOrMergeTag = async (db, rawName: unknown, rawNewName: unknown): Promise<TagRef> => {
@@ -88,10 +90,13 @@ const renameOrMergeTag = async (db, rawName: unknown, rawNewName: unknown): Prom
         if (newName !== tag.name) {
             const existing = await getTagByName(db, newName);
             if (existing) {
+                // before the links move: it finds the users whose comparisons involve either tag
+                await beforeTagMerged(db, tag.id, tag.name, existing.id, newName);
                 await moveTagLinks(db, tag.id, existing.id);
                 await deleteTag(db, tag.id);
             } else {
                 await renameTag(db, tag.id, newName);
+                await onTagRenamed(db, tag.name, newName);
             }
             // in the same transaction, so saved searches never name a tag that the rename or merge removed
             await renameTagInSavedSearches(db, tag.name, newName);
@@ -100,11 +105,13 @@ const renameOrMergeTag = async (db, rawName: unknown, rawNewName: unknown): Prom
     });
 }
 
-/* Deletes a tag and unlinks every Media row from it. */
+/* Deletes a tag and unlinks every Media row from it. Users whose tag ranking involved it rebuild on next use. */
 const removeTag = async (db, rawName: unknown): Promise<void> => {
     const name = normalizeTag(rawName);
     await withTransaction(db, async () => {
         const tag = await findTag(db, name);
+        // before the links go: it finds the users whose comparisons involve the tag
+        await beforeTagDeleted(db, tag.id);
         await deleteTag(db, tag.id);
     });
 }

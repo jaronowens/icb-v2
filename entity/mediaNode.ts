@@ -14,6 +14,7 @@ interface MediaNode {
     imageHash: string;
     previewURL: string; // a thumbnail for jpg/jpeg/png/webp, otherwise the same as imageURL. null for unmounted media
     user?: UserMediaValues; // with include=user: the caller's data for this media
+    rankScore?: number | null; // with include=rank: the caller's rank score (specs/trueskill), null with no affinities
     apps?: Record<string, Record<string, unknown>>; // with apps=: the caller's app data, by app ID
 }
 

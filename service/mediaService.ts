@@ -16,6 +16,8 @@ import { previewURL } from "./thumbnailSettings";
 import { getUserMedia } from "./userMediaService";
 import { getAppMediaDataForApps } from "../repository/apps";
 import { CurrentUser } from "../entity/user";
+import { ensureFresh } from "./rankService";
+import { getRankScores } from "../repository/rank";
 
 /* A row from getMedia or getMediaById as a GET /media entry. Keeps the key order GET /media has always had. */
 const toMediaNode = (row): MediaNode => ({
@@ -74,12 +76,16 @@ const attachApps = async (db, user: CurrentUser, nodes: { id: number, apps?: Rec
 /**
  * GET /media: the mounted media matching the query parameters in `rawQuery` (see parseMediaSearch), in the order of
  * `sort` (id by default). `include=user` adds the caller's rating, reaction, views, chances and picks to each node,
- * and `apps=` adds their app data. Throws a 400 for a malformed query, and a 404 for a hash that no mounted Media row has.
+ * `include=rank` their rank score, and `apps=` their app data. `sort=rank` and `include=rank` first rebuild the
+ * caller's tag affinities if they're stale. Throws a 400 for a malformed query, and a 404 for a hash that no mounted Media row has.
  * A hash that exists but is ruled out by another filter gives [].
  */
 const searchMediaNodes = async (db, user: CurrentUser, rawQuery: Record<string, unknown>): Promise<MediaNode[]> => {
     const { search, includes } = parseMediaSearch(rawQuery, { allowIncludes: true });
-    const rows = await getMedia(db, search, user.id, includes.user);
+    if (includes.rank || search.sort === 'rank') {
+        await ensureFresh(db, user);
+    }
+    const rows = await getMedia(db, search, user.id, includes.user, includes.rank);
     if (search.hash !== undefined && rows.length === 0) {
         const media = await getMediaByHash(db, search.hash);
         if (!media || !media.isMounted) {
@@ -92,6 +98,9 @@ const searchMediaNodes = async (db, user: CurrentUser, rawQuery: Record<string, 
         if (includes.user) {
             node.user = { rating: row.userRating, reaction: row.userReaction, views: row.userViews, chances: row.userChances,
                 picks: row.userPicks };
+        }
+        if (includes.rank) {
+            node.rankScore = row.rankScore;
         }
         return node;
     });
@@ -115,7 +124,8 @@ const getMediaNodesByIds = async (db, ids: number[]): Promise<MediaNode[]> => {
 
 /**
  * One Media row with every file behind it, or null if there's no such row. `rawQuery` takes only `include` and `apps`:
- * `include=user` adds the caller's data and `apps=` adds their app data, as on GET /media. Anything else is a 400.
+ * `include=user` adds the caller's data, `include=rank` their rank score and `apps=` their app data, as on GET /media.
+ * Anything else is a 400.
  * Internal callers that want neither pass a null user and no query.
  */
 const getMediaDetail = async (db, user: CurrentUser | null, id: number, rawQuery: Record<string, unknown> = {}): Promise<MediaDetail | null> => {
@@ -125,7 +135,7 @@ const getMediaDetail = async (db, user: CurrentUser | null, id: number, rawQuery
         }
     }
     const { includes } = parseMediaSearch(rawQuery, { allowIncludes: true });
-    if ((includes.user || includes.apps !== null) && !user) {
+    if ((includes.user || includes.rank || includes.apps !== null) && !user) {
         throw new Error('getMediaDetail needs a user to attach user data');
     }
 
@@ -153,10 +163,44 @@ const getMediaDetail = async (db, user: CurrentUser | null, id: number, rawQuery
         const [data] = await getUserMedia(db, user, [id]);
         detail.user = { rating: data.rating, reaction: data.reaction, views: data.views, chances: data.chances, picks: data.picks };
     }
+    if (includes.rank) {
+        await ensureFresh(db, user);
+        detail.rankScore = (await getRankScores(db, user.id, [id])).get(id) ?? null;
+    }
     if (includes.apps !== null) {
         await attachApps(db, user, [detail], includes.apps);
     }
     return detail;
+}
+
+/**
+ * The nodes for `ids`, in that order, with the includes in `rawIncludes` (`include` and `apps`, as on GET /media),
+ * for GET /rank/matchup. Throws a 400 for anything else in `rawIncludes`.
+ */
+const getNodesWithIncludes = async (db, user: CurrentUser, ids: number[], rawIncludes: Record<string, unknown>): Promise<MediaNode[]> => {
+    for (const key of Object.keys(rawIncludes)) {
+        if (!INCLUDE_PARAMS.includes(key)) {
+            throw createError(400, `Unknown parameter: ${key}. Allowed: ${INCLUDE_PARAMS.join(', ')}`);
+        }
+    }
+    const { includes } = parseMediaSearch(rawIncludes, { allowIncludes: true });
+    const nodes = await getMediaNodesByIds(db, ids);
+    if (includes.user) {
+        const data = await getUserMedia(db, user, nodes.map(node => node.id));
+        nodes.forEach((node, i) => {
+            const { rating, reaction, views, chances, picks } = data[i];
+            node.user = { rating, reaction, views, chances, picks };
+        });
+    }
+    if (includes.rank) {
+        await ensureFresh(db, user);
+        const scores = await getRankScores(db, user.id, nodes.map(node => node.id));
+        nodes.forEach(node => { node.rankScore = scores.get(node.id) ?? null; });
+    }
+    if (includes.apps !== null) {
+        await attachApps(db, user, nodes, includes.apps);
+    }
+    return nodes;
 }
 
 const getUnmountedMediaNodes = async (db) => {
@@ -257,4 +301,4 @@ const updateMediaTags = async (db, id: number, rawTags: unknown): Promise<MediaD
     return getMediaDetail(db, null, id);
 }
 
-export { searchMediaNodes, getMediaNodesByIds, getMediaDetail, getUnmountedMediaNodes, addLocalFile, updateMediaTags };
+export { searchMediaNodes, getMediaNodesByIds, getNodesWithIncludes, getMediaDetail, getUnmountedMediaNodes, addLocalFile, updateMediaTags };

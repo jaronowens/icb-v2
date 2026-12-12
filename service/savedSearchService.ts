@@ -185,9 +185,16 @@ const deleteSearch = async (db, user: CurrentUser, id: number): Promise<void> =>
  * request replaces the saved key whole (`tags` included), so `?include=user` or `?count=20` apply to this run only.
  */
 const runSearch = async (db, user: CurrentUser, id: number, rawQuery: Record<string, unknown>): Promise<MediaNode[]> => {
+    return searchMediaNodes(db, user, await mergedSearchQuery(db, user, id, rawQuery));
+}
+
+/*
+ * The caller's saved search `id` as raw GET /media parameters, with `rawQuery` laid over it: a key in `rawQuery`
+ * replaces the saved key whole. Throws a 404 for a search that isn't the caller's. Also used for the matchup pool.
+ */
+const mergedSearchQuery = async (db, user: CurrentUser, id: number, rawQuery: Record<string, unknown>): Promise<Record<string, unknown>> => {
     const row = await findSearch(db, user, id);
-    const merged = { ...savedQueryToRaw(JSON.parse(row.query)), ...rawQuery };
-    return searchMediaNodes(db, user, merged);
+    return { ...savedQueryToRaw(JSON.parse(row.query)), ...rawQuery };
 }
 
 /* A stable key for an OR group: its terms in any order give the same key. */
@@ -236,6 +243,7 @@ const renameTagInSavedSearches = async (db, oldName: string, newName: string): P
 }
 
 export {
+    mergedSearchQuery,
     listSearches,
     getSearch,
     createSearch,

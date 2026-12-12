@@ -35,7 +35,8 @@ const SEARCH_PARAMS = ['name', 'extension', 'is_video', 'hash', 'tags', 'count',
 // How results are returned. Not stored in saved searches, since they don't change which media match
 const INCLUDE_PARAMS = ['include', 'apps'];
 const MAX_RATING = 5;
-const SORTS: MediaSort[] = ['id', 'rating', 'picks', 'views', 'chances'];
+const SORTS: MediaSort[] = ['id', 'rating', 'picks', 'views', 'chances', 'rank'];
+const INCLUDES = ['user', 'rank'];
 /* App IDs the server keeps for itself. `order` would clash with PUT /user/apps/order. */
 const RESERVED_APP_IDS = ['core', 'user', 'order'];
 
@@ -218,11 +219,14 @@ const parseAppID = (raw: unknown): string => {
     return raw;
 }
 
-const parseInclude = (raw: string): boolean => {
-    if (raw !== 'user') {
-        throw createError(400, 'include must be user');
+/* include: a comma list of user and rank, in any order. */
+const parseInclude = (raw: string): { user: boolean, rank: boolean } => {
+    const items = splitList(raw, 'include');
+    const bad = items.filter(item => !INCLUDES.includes(item));
+    if (bad.length > 0) {
+        throw createError(400, `include must be a comma list of: ${INCLUDES.join(', ')}`);
     }
-    return true;
+    return { user: items.includes('user'), rank: items.includes('rank') };
 }
 
 /* apps: `*` for every app that has data, or a comma list of app IDs. */
@@ -321,9 +325,9 @@ const parseMediaSearch = (
     if (query.sort !== undefined) {
         search.sort = parseSort(query.sort as string);
     }
-    const includes: MediaIncludes = { user: false, apps: null };
+    const includes: MediaIncludes = { user: false, rank: false, apps: null };
     if (query.include !== undefined) {
-        includes.user = parseInclude(query.include as string);
+        Object.assign(includes, parseInclude(query.include as string));
     }
     if (query.apps !== undefined) {
         includes.apps = parseApps(query.apps as string);

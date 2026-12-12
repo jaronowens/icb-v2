@@ -1,5 +1,6 @@
 import { TagTerm, MediaSearch, MediaSort, RangeItem } from '../entity/mediaSearch';
 import { chunk } from '../util/chunk';
+import { rankScoreSQL, rankScoreParams } from './rank';
 
 const tableName: string = 'Media';
 
@@ -119,6 +120,8 @@ const ORDER_BY: Record<MediaSort, string> = {
     picks: 'COALESCE(um.picks, 0) DESC, Media.id',
     views: 'COALESCE(um.views, 0) DESC, Media.id',
     chances: 'COALESCE(um.chances, 0) DESC, Media.id',
+    // descending, with media that have no rank score last (specs/trueskill)
+    rank: 'rankScore IS NULL, rankScore DESC, Media.id',
 };
 
 /**
@@ -127,10 +130,11 @@ const ORDER_BY: Record<MediaSort, string> = {
  * every mounted row.
  * The user-data filters and sorts read the UserMedia rows of `userID`, which is then required. The join is only added
  * when they need it, or when `withUserColumns` asks for userRating, userReaction, userViews,
- * userChances and userPicks on each row.
+ * userChances and userPicks on each row. `sort=rank`, or `withRank`, adds each row's `rankScore` for that user
+ * (see repository/rank.ts); the caller makes sure the user's affinities are fresh first.
  * Only fixed SQL text is interpolated: every value from `search` is bound.
  */
-const getMedia = async (db, search: MediaSearch = {}, userID?: number, withUserColumns: boolean = false) => {
+const getMedia = async (db, search: MediaSearch = {}, userID?: number, withUserColumns: boolean = false, withRank: boolean = false) => {
     const where: string[] = ['Media.isMounted = 1'];
     const params: unknown[] = [];
     const sort = search.sort ?? 'id';
@@ -149,6 +153,9 @@ const getMedia = async (db, search: MediaSearch = {}, userID?: number, withUserC
                COALESCE(um.views, 0) AS userViews, COALESCE(um.chances, 0) AS userChances,
                COALESCE(um.picks, 0) AS userPicks`
         : '';
+    // the select list comes first in the SQL text, so its parameters come before the join's
+    const rankColumn = withRank || sort === 'rank' ? `, ${rankScoreSQL('Media.id')} AS rankScore` : '';
+    const selectParams: unknown[] = rankColumn ? rankScoreParams(userID) : [];
 
     // name, extension and is_video match the representative file (Media.sourceID) only, not every duplicate
     // behind the row. That's documented in README.md; searching all files is a planned option.
@@ -211,14 +218,14 @@ const getMedia = async (db, search: MediaSearch = {}, userID?: number, withUserC
     return db.all(`
         SELECT Media.id AS id, Media.imageHash, ${TAGS_COLUMN},
                Local.name, Local.extension, Local.is_video, Local.imageURL, Local.source,
-               Local.width, Local.height${userColumns}
+               Local.width, Local.height${userColumns}${rankColumn}
         FROM ${tableName}
         JOIN Local ON Local.id = Media.sourceID
         ${userJoin}
         WHERE ${where.join('\n          AND ')}
         ORDER BY ${ORDER_BY[sort]}
         ${limit};
-    `, [...joinParams, ...params]);
+    `, [...selectParams, ...joinParams, ...params]);
 }
 
 const synchronizeMedia = async (db, reset: boolean = true) => {

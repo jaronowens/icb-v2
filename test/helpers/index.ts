@@ -106,6 +106,28 @@ const insertTestMedia = async (db, count: number): Promise<number[]> => {
     return ids;
 }
 
+/*
+ * Inserts `count` mounted Media rows, each with a Local file behind it, and returns their IDs. Unlike insertTestMedia,
+ * these show up in GET /media searches (which join Local), so they can make a tag-ranking matchup pool.
+ */
+const insertMountedTestMedia = async (db, count: number, { isVideo = false } = {}): Promise<number[]> => {
+    const ids: number[] = [];
+    for (let i = 0; i < count; i++) {
+        const hash = `sha256:mounted-${Date.now()}-${Math.random()}-${i}`;
+        const extension = isVideo ? 'mp4' : 'png';
+        const { lastID: localID } = await db.run(
+            `INSERT INTO Local (name, extension, is_video, directoryPath, source, imageURL, size, mtimeMs, imageHash)
+             VALUES (?, ?, ?, 'test', ?, ?, 1, 0, ?)`,
+            [`m${i}.${extension}`, extension, isVideo ? 1 : 0, `/test/${hash}.${extension}`, `/test/${hash}.${extension}`, hash]
+        );
+        const { lastID } = await db.run(
+            `INSERT INTO Media (type, isMounted, imageHash, sourceID) VALUES ('Local', 1, ?, ?)`, [hash, localID]
+        );
+        ids.push(lastID);
+    }
+    return ids;
+}
+
 /* Inserts a user straight into the database, with no PIN, and returns it as the authenticate middleware would. */
 const insertTestUser = async (db, username: string) => {
     const { lastID } = await db.run(
@@ -194,6 +216,7 @@ const createFixtureCollections = async (app, tokens: Record<string, string>) => 
 }
 
 export {
+    insertMountedTestMedia,
     FIXTURES_PATH, fixtureDirectories, createTestDb, createTestApp, testThumbnailDir, deferred, tagsQuery, tagFixtures,
     insertTagLink, insertTestMedia, insertTestUser, DEFAULT_TEST_PIN, createFixtureUsers, loginAs, bearer, createMultiUserApp, createFixtureCollections,
 };

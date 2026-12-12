@@ -18,8 +18,8 @@ describe('migrate', () => {
 
         const tables = (await db.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")).map(row => row.name);
         assert.deepEqual(tables.sort(), [
-            'AppDocuments', 'AppMediaData', 'Collections', 'Collections_Media', 'Local', 'Media', 'Media_Tags', 'SavedSearches',
-            'Settings', 'Tags', 'UserApps', 'UserMedia', 'Users',
+            'AppDocuments', 'AppMediaData', 'Collections', 'Collections_Media', 'Comparisons', 'Local', 'Media', 'Media_Tags',
+            'RankExclusions', 'RankState', 'SavedSearches', 'Settings', 'TagAffinities', 'Tags', 'UserApps', 'UserMedia', 'Users',
         ]);
 
         const localColumns = (await db.all('PRAGMA table_info(Local)')).map(column => column.name);
@@ -41,8 +41,34 @@ describe('migrate', () => {
         assert.deepEqual(indexes.sort(), ['idx_collections_media_mediaID', 'idx_collections_user_position']);
     });
 
-    it('is at version 9, with the user-data tables (migration 8) and UserMedia.chances (migration 9)', async () => {
-        assert.equal(CURRENT_VERSION, 9);
+    it('is at version 10, with the tag ranking tables (migration 10)', async () => {
+        assert.equal(CURRENT_VERSION, 10);
+        const columns = async (table: string) => (await db.all(`PRAGMA table_info(${table})`)).map(column => column.name);
+        assert.deepEqual(await columns('Comparisons'), ['id', 'userID', 'leftMediaID', 'rightMediaID', 'result', 'createdAt']);
+        assert.deepEqual(await columns('TagAffinities'), ['userID', 'tagID', 'mu', 'sigma', 'comparisons']);
+        assert.deepEqual(await columns('RankExclusions'), ['userID', 'pattern']);
+        assert.deepEqual(await columns('RankState'), ['userID', 'modelVersion', 'stale']);
+        const indexes = (await db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND (name LIKE 'idx_comparisons%' OR name LIKE 'idx_tagaffinities%')"))
+            .map(row => row.name);
+        assert.deepEqual(indexes.sort(), [
+            'idx_comparisons_left', 'idx_comparisons_pair', 'idx_comparisons_right', 'idx_comparisons_user', 'idx_tagaffinities_tag',
+        ]);
+    });
+
+    it('enforces the Comparisons constraints', async () => {
+        const insert = (left: number, right: number, result: string) => db.run(
+            'INSERT INTO Comparisons (userID, leftMediaID, rightMediaID, result, createdAt) VALUES (1, ?, ?, ?, 0)', [left, right, result]
+        );
+        await assert.rejects(insert(1, 1, 'left'), /CHECK/);
+        await assert.rejects(insert(1, 2, 'tie'), /CHECK/);
+        for (const result of ['left', 'right', 'draw']) {
+            await insert(1, 2, result);
+        }
+        await db.run("INSERT INTO RankExclusions (userID, pattern) VALUES (1, 'meta:')");
+        await assert.rejects(db.run("INSERT INTO RankExclusions (userID, pattern) VALUES (1, 'meta:')"), /UNIQUE/);
+    });
+
+    it('has the user-data tables (migration 8) and UserMedia.chances (migration 9)', async () => {
         const columns = async (table: string) => (await db.all(`PRAGMA table_info(${table})`)).map(column => column.name);
         assert.deepEqual(await columns('UserMedia'), ['userID', 'mediaID', 'rating', 'reaction', 'views', 'picks', 'createdAt', 'updatedAt', 'chances']);
         assert.deepEqual(await columns('SavedSearches'), ['id', 'userID', 'name', 'description', 'query', 'position', 'createdAt', 'updatedAt']);
@@ -176,6 +202,32 @@ describe('migrate', () => {
             assert.equal((await old.get('PRAGMA user_version')).user_version, CURRENT_VERSION);
             assert.deepEqual(await snapshot(), before);
             for (const table of ['UserMedia', 'SavedSearches', 'UserApps', 'AppMediaData', 'AppDocuments']) {
+                assert.equal((await old.get(`SELECT COUNT(*) AS n FROM ${table}`)).n, 0, table);
+            }
+        } finally {
+            await old.close();
+        }
+    });
+
+    it('adds the tag ranking tables to a version 9 database, keeping its user data (9 -> 10)', async () => {
+        const old = await open({ filename: ':memory:', driver: sqlite3.Database });
+        try {
+            await migrateTo(old, 9);
+            await old.run(`INSERT INTO Media (id, type, isMounted, imageHash, sourceID) VALUES (7, 'Local', 1, 'sha256:a', NULL)`);
+            await old.run(
+                `INSERT INTO UserMedia (userID, mediaID, rating, reaction, views, chances, picks, createdAt, updatedAt)
+                 VALUES (1, 7, 4, 'like', 3, 2, 1, 5, 6)`
+            );
+            const snapshot = async () => ({
+                media: await old.all('SELECT * FROM Media ORDER BY id'),
+                userMedia: await old.all('SELECT * FROM UserMedia'),
+                users: await old.all('SELECT * FROM Users ORDER BY id'),
+            });
+            const before = await snapshot();
+            await migrate(old);
+            assert.equal((await old.get('PRAGMA user_version')).user_version, CURRENT_VERSION);
+            assert.deepEqual(await snapshot(), before);
+            for (const table of ['Comparisons', 'TagAffinities', 'RankExclusions', 'RankState']) {
                 assert.equal((await old.get(`SELECT COUNT(*) AS n FROM ${table}`)).n, 0, table);
             }
         } finally {

@@ -1,7 +1,8 @@
 *Proposed by Claude, based on the TagRank analysis in [research.md](research.md), revised after User Data
 ([specs/13-user-data](../13-user-data/spec.md)) was built, and revised again after the discussion in
 [tracking-user-preference.md](../ideas/tracking-user-preference.md). All open questions have been decided; the
-decisions are recorded at the end.*
+decisions are recorded at the end. Built: see [implementation.md](implementation.md), [summary.md](summary.md) and the
+Implementation notes below.*
 
 Now that user data is in place, ICB should be able to learn which tags each user likes by showing them two media
 items and asking which one they prefer. This is the idea behind TagRank (a Hydrus script): each media item is treated
@@ -42,16 +43,13 @@ tables and routes rather than being stored as app data.
   the **source of truth**. They are never edited, only added, or removed by undo.
 - **Tag affinity:** the model's (μ, σ) pair per user per tag, plus how many comparisons have changed it. Affinities
   are a **cache** derived from comparisons and can be rebuilt by replaying them in order at any time.
-    - The API reports affinity **centred on the starting value**: `affinity` = μ − μ₀. So 0 is neutral, positive means
-      the user tends to pick media with this tag, and negative means they tend to pass on it. Only differences between
-      affinities mean anything; μ₀ = 25 is an arbitrary starting point. A typical tag sits near 0.
+    - `affinity` is μ, and every tag **starts at 0** (decision J). So 0 is neutral, positive means the user tends to
+      pick media with this tag, and negative means they tend to pass on it. A typical tag sits near 0.
     - `sigma` (σ) is how uncertain the model still is. It starts at σ₀ and shrinks with every comparison the tag
       takes part in.
-    - Internally all model math (updates, win probability, matchmaking) uses the raw μ. Centring is only how
-      affinity is reported and how rank scores are computed.
 - **Lower bound:** `affinity − 3σ`, the conservative estimate. It is used **only to order lists of tags**, so a tag
   with one lucky win can't top the list. It is never used to score media: for media, an unknown tag should count as
-  neutral, not as disliked (see Media scoring). A tag that has never been compared has a lower bound of −25.
+  neutral, not as disliked (see Media scoring). A tag that has never been compared has a lower bound of −3σ₀ = −25.
 - **Excluded tags:** a per-user list of tag names and namespace prefixes (e.g. `source:`) that take no part in
   ranking. Excluded tags are ignored by updates, matchmaking, and scoring.
 - **Eligible tags** of a media item: its current tags minus the user's excluded tags.
@@ -60,11 +58,16 @@ tables and routes rather than being stored as app data.
 
 ## Affinity rules
 
-The model is **OpenSkill** (the Weng–Lin model, `openskill` package; decision 1), not TrueSkill. Model parameters are
-stored as constants in one module so they're easy to tune. Start from the package's defaults, which match TagRank's
-TrueSkill starting point: μ₀ = 25, σ₀ = 25/3, β = σ₀/2, τ = σ₀/100. Check which of OpenSkill's models the package
-uses by default and how it handles ties, and record the choice with the constants. Changing any of them bumps
-`modelVersion`.
+The model is **OpenSkill** (the Weng–Lin model, `openskill` package; decision 1), not TrueSkill, with its default
+**Plackett–Luce** model. A draw is a tie in rank (`[0, 0]`); there is no draw-probability parameter. Model parameters
+are stored as constants in one module so they're easy to tune: **μ₀ = 0** (decision J), and the package's defaults
+σ₀ = 25/3, β = σ₀/2, τ = σ₀/100. Changing any of them bumps `modelVersion`.
+
+Why μ₀ = 0: a team's strength is the sum of its tags' μ. With TagRank's μ₀ = 25, every tag adds 25, so the model
+favours whichever item has more non-shared tags before it has any evidence, and even a draw between two items whose
+tags are all unknown moves them apart. With μ₀ = 0 an unknown tag adds nothing: unknown items predict 50/50, and a
+draw between them changes no μ. When both items have the same number of tags, the two choices give identical
+results.
 
 To apply a comparison between items L and R:
 
@@ -147,7 +150,8 @@ A typical pool is `reaction=like,none`, which keeps disliked media out of matchu
    - would leave either side with no tags once shared tags are removed.
 
    For each remaining item, compute the predicted win probability `p` on the non-shared tags, with the model's own
-   win prediction on raw μ (the package's prediction function, or the two-team formula in research.md). Pick the one that maximizes `(1 − |2p − 1|) × (mean σ² of the non-shared tags of both items)`:
+   win prediction (the package's `predictWin`, which for two teams is Φ((Σμ_L − Σμ_R) / √(2β² + Σσ²))). Pick the one
+   that maximizes `(1 − |2p − 1|) × (mean σ² of the non-shared tags of both items)`:
    close matches between uncertain teams.
 4. Put the two items in random left/right order. If no valid opponent was found, retry from step 1 up to 5 times,
    then answer `409`.
@@ -216,7 +220,7 @@ CREATE INDEX idx_comparisons_pair ON Comparisons(userID, leftMediaID, rightMedia
 CREATE TABLE TagAffinities (
     userID INTEGER NOT NULL REFERENCES Users(id),
     tagID INTEGER NOT NULL REFERENCES Tags(id),
-    mu REAL NOT NULL, sigma REAL NOT NULL,     -- raw model values; the API reports mu - mu0 as affinity
+    mu REAL NOT NULL, sigma REAL NOT NULL,     -- mu is the affinity; every tag starts at (0, 25/3)
     comparisons INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (userID, tagID));
 
@@ -323,7 +327,7 @@ updates the core counters itself (see Counters).
   tolerance), as long as no tags were changed in between.
 - Undo restores exactly the affinities from before the last comparison, including after a restart.
 - No `/rank` route changes `views`, `chances` or `picks`.
-- `/rank/tags` reports `affinity` as μ − μ₀: a tag that has only won is above 0, one that has only lost is below 0,
+- `/rank/tags` reports `affinity` as μ, starting from 0: a tag that has only won is above 0, one that has only lost is below 0,
   and `lowerBound` equals `affinity − 3 × sigma`.
 - An item's rank score is the mean affinity of its eligible tags with unknown tags counted as 0: an item whose eligible
   tags are all unknown except one with affinity *a*, out of *n*, scores *a* / *n*. An item with no eligible tag that
@@ -344,6 +348,24 @@ updates the core counters itself (see Counters).
   comparisons with matchmaking than with ε = 1 (purely random pairs).
 - Users can't see or change each other's comparisons, affinities, exclusions or saved-search pools.
 - Tests use the users and tags in test/fixtures/README.md.
+
+## Implementation notes
+
+The build is planned in [implementation.md](implementation.md). Where it differs from, or adds to, the spec above:
+
+- **The recent-matchups rule is soft.** When the five normal tries fail, a last pass allows items from the last 20
+  matchups again and tries every sampled anchor against the whole pool. Without it, a small pool would answer `409`
+  on every other request. The already-compared rule is never relaxed. The last pass never explores at random.
+- **`include` is a comma list** on `GET /media` and `GET /media/:id`: `include=user,rank`, in either order.
+  `include=rank` also works on `GET /media/:id` and on the nodes `GET /rank/matchup` returns.
+- **Stale marking is broader.** A tag merge or delete marks every user with a comparison whose media has that tag (or
+  the surviving tag), not only users with an affinity for it. A tag that was always on both sides never got an
+  affinity, but a merge can stop it being shared. A merge also marks stale the users whose exclusions now name the
+  surviving tag.
+- **More indexes:** `Comparisons(leftMediaID)`, `Comparisons(rightMediaID)` and `TagAffinities(tagID)`, for the
+  cleanup and stale-marking queries. Comparisons also have `CHECK (leftMediaID <> rightMediaID)`.
+- **Limits:** `count` on `/rank/comparisons` and `/rank/tags` is at most 1,000; on `/rank/agreement`, at most 100.
+  At most 200 exclusion patterns.
 
 ## Decisions
 
@@ -389,3 +411,8 @@ Each question raised while drafting this spec, and how it was decided. The spec 
   used the counters yet. It ships first, as its own small User Data change.
 - **I. `GET /rank/agreement` is included.** It's read-only, cheap, and the only way to tell whether rank scores are
   worth sorting by.
+
+### Raised while planning
+
+- **J. Every tag starts at μ₀ = 0, not 25.** Testing `openskill` showed that a non-zero μ₀ makes item strength grow
+  with tag count (see Affinity rules). Affinity is μ itself, with no centring.

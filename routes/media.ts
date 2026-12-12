@@ -24,10 +24,11 @@ const router = Router();
  *   picks     comma list, ORed, of N, N-M and N-, whole numbers of 0 or more. Media you've never picked has 0
  *   views     the same as picks, for views
  *   chances   the same as picks, for chances (times shown where the media could be picked)
- *   sort      id (the default, ascending), or rating, picks, views or chances: descending, ties by id, unrated last
- *             for rating
+ *   sort      id (the default, ascending), or rating, picks, views, chances or rank: descending, ties by id, unrated
+ *             last for rating, no rank score last for rank (specs/trueskill)
  *   count     a positive integer: at most this many items, from the start of the sort order
- *   include   user: add `user: { rating, reaction, views, chances, picks }` (the caller's data) to each item
+ *   include   a comma list of user and rank. user: add `user: { rating, reaction, views, chances, picks }` (the
+ *             caller's data) to each item. rank: add `rankScore` (the caller's rank score, or null)
  *   apps      * or a comma list of app IDs: add `apps: { <appID>: {...} }` (the caller's app data) to each item.
  *             Every listed app appears, as {} with no data; * adds only the apps that have data
  */
@@ -43,7 +44,7 @@ router.get('/unmounted', authenticate, async (req, res) => {
     res.json(await getUnmountedMediaNodes(db));
 });
 
-/* GET one media item, mounted or not, with every file behind it. Takes only ?include=user and ?apps=, as GET /media does. */
+/* GET one media item, mounted or not, with every file behind it. Takes only ?include= and ?apps=, as GET /media does. */
 router.get('/:id', authenticate, async (req, res) => {
     const id = parseId(req.params.id as string);
     const db = await req.app.locals.db;
