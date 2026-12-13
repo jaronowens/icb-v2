@@ -461,6 +461,17 @@ const onMediaDeleted = async (db, mediaID: number): Promise<void> => {
 }
 
 /*
+ * These media items' tags changed (links added or removed). Replay reads each item's current tags, so every user with
+ * a comparison involving them rebuilds before their affinities are next read.
+ */
+const onMediaTagsChanged = async (db, mediaIDs: number[]): Promise<void> => {
+    if (mediaIDs.length === 0) {
+        return;
+    }
+    await markStale(db, await getUserIDsComparingMedia(db, mediaIDs), MODEL_VERSION);
+}
+
+/*
  * Media `fromID` is being merged into `toID` (decision F): comparisons point at the survivor, and any that would
  * compare it with itself are deleted. Nothing merges media yet; this is ready for the near-match work.
  */
@@ -472,6 +483,6 @@ const mergeRankDataForMedia = async (db, fromID: number, toID: number): Promise<
 export {
     ensureFresh, rebuild, recordComparison, listComparisons, undoLatest, listTagAffinities,
     getRankExclusions, putRankExclusions, getMatchup, getAgreement,
-    onTagRenamed, beforeTagMerged, beforeTagDeleted, onMediaDeleted, mergeRankDataForMedia, deleteRankDataForUser,
+    onTagRenamed, beforeTagMerged, beforeTagDeleted, onMediaDeleted, onMediaTagsChanged, mergeRankDataForMedia, deleteRankDataForUser,
     averageRanks, MatchupOptions,
 };

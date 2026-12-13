@@ -8,7 +8,7 @@ import { mediaExists } from '../repository/media';
 import { withTransaction } from '../util/transaction';
 import { normalizeTag } from '../util/tags';
 import { renameTagInSavedSearches } from './savedSearchService';
-import { onTagRenamed, beforeTagMerged, beforeTagDeleted } from './rankService';
+import { onTagRenamed, beforeTagMerged, beforeTagDeleted, onMediaTagsChanged } from './rankService';
 
 /* Throws a 400 for a (normalized) name a new tag can't have: a leading "-" would read as negation in tag searches. */
 const assertAllowedTagName = (name: string): void => {
@@ -110,26 +110,40 @@ const setMediaTags = async (db, mediaID: number, rawNames: unknown[]): Promise<v
     const names = [...new Set(rawNames.map(normalizeTag))];
     // before the transaction, so a bad name can't leave earlier names created
     names.forEach(assertAllowedTagName);
-    await withTransaction(db, async () => {
-        if (!(await mediaExists(db, mediaID))) {
-            throw createError(404, `Media ${mediaID} not found`);
-        }
-        const wanted = new Set<number>();
-        for (const name of names) {
-            wanted.add(await findOrCreateTagID(db, name));
-        }
-        const current = new Set(await getTagIDsForMedia(db, mediaID));
-        for (const tagID of current) {
-            if (!wanted.has(tagID)) {
-                await unlinkTag(db, mediaID, tagID);
-            }
-        }
-        for (const tagID of wanted) {
-            if (!current.has(tagID)) {
-                await linkTag(db, mediaID, tagID);
-            }
-        }
-    });
+    await withTransaction(db, () => setMediaTagsInTransaction(db, mediaID, names));
 }
 
-export { tagURL, listTags, getTagDetail, createTag, renameOrMergeTag, removeTag, setMediaTags };
+/**
+ * setMediaTags' work, inside the caller's transaction (the Hydrus sync's batch). `names` must already be normalized and
+ * allowed. If any link changes, users whose tag-ranking comparisons involve this media rebuild before their next read.
+ * Returns whether anything changed. Throws a 404 if there's no such Media row.
+ */
+const setMediaTagsInTransaction = async (db, mediaID: number, names: string[]): Promise<boolean> => {
+    if (!(await mediaExists(db, mediaID))) {
+        throw createError(404, `Media ${mediaID} not found`);
+    }
+    const wanted = new Set<number>();
+    for (const name of new Set(names)) {
+        wanted.add(await findOrCreateTagID(db, name));
+    }
+    const current = new Set(await getTagIDsForMedia(db, mediaID));
+    let changed = false;
+    for (const tagID of current) {
+        if (!wanted.has(tagID)) {
+            await unlinkTag(db, mediaID, tagID);
+            changed = true;
+        }
+    }
+    for (const tagID of wanted) {
+        if (!current.has(tagID)) {
+            await linkTag(db, mediaID, tagID);
+            changed = true;
+        }
+    }
+    if (changed) {
+        await onMediaTagsChanged(db, [mediaID]);
+    }
+    return changed;
+}
+
+export { tagURL, listTags, getTagDetail, createTag, renameOrMergeTag, removeTag, setMediaTags, setMediaTagsInTransaction, assertAllowedTagName };

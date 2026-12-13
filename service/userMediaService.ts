@@ -9,6 +9,7 @@ import { getExistingMediaIDs } from '../repository/collections';
 import { getUserMediaRows, upsertUserMedia, deleteUserMediaForMedia, deleteUserMediaForUser, UserMediaFields } from '../repository/userMedia';
 import { deleteAppMediaDataForMedia, deleteAppMediaDataForUser, deleteUserAppsForUser, deleteAppDocumentsForUser } from '../repository/apps';
 import { deleteSavedSearchesForUser } from '../repository/savedSearches';
+import { deleteHydrusRecordForMedia, unlinkHydrusUser } from '../repository/hydrus';
 import { onMediaDeleted, deleteRankDataForUser } from './rankService';
 import { withTransaction } from '../util/transaction';
 
@@ -128,8 +129,9 @@ const badEntriesError = (bad: BadEntry[]) => {
 /**
  * PATCH /user/media: applies a batch of changes to the caller's data and returns the updated rows in batch order.
  *
- * This is the ONLY code that writes UserMedia. It is the hook point for a future Hydrus sync: anything that has to
- * react to or mirror rating, reaction or counter changes (pushing them to Hydrus, say) goes here, not in a route.
+ * Together with writeUserMediaInTransaction, this is the only code that writes UserMedia. Anything that has to react to
+ * rating, reaction or counter changes goes in writeUserMediaInTransaction, not in a route. (The Hydrus sync reads
+ * changes by comparing against its record instead, so it needs no hook here.)
  *
  * `body` is a bare JSON array of at most 5,000 entries, `{ mediaID, rating?, reaction?, inc?: { views?, chances?, picks? } }`.
  * A field that's left out is unchanged, and null clears rating or reaction. Every entry is checked before anything is
@@ -176,11 +178,20 @@ const applyUserMediaChanges = async (db, user: CurrentUser, body: unknown): Prom
 
     const now = Date.now();
     return withTransaction(db, async () => {
-        for (const { mediaID, fields } of changes) {
-            await upsertUserMedia(db, user.id, mediaID, fields, now);
-        }
+        await writeUserMediaInTransaction(db, user.id, changes, now);
         return readInOrder(db, user, changes.map(change => change.mediaID));
     });
+}
+
+/**
+ * Writes checked changes for one user inside the caller's transaction. applyUserMediaChanges uses it, and so does the
+ * Hydrus sync (service/hydrusSync.ts), whose rating and reaction values come from its own mapping. Every UserMedia
+ * write goes through here.
+ */
+const writeUserMediaInTransaction = async (db, userID: number, changes: { mediaID: number, fields: UserMediaFields }[], now: number): Promise<void> => {
+    for (const { mediaID, fields } of changes) {
+        await upsertUserMedia(db, userID, mediaID, fields, now);
+    }
 }
 
 /**
@@ -192,16 +203,17 @@ const applyUserMediaChanges = async (db, user: CurrentUser, body: unknown): Prom
 const deleteUserDataForMedia = async (db, mediaID: number): Promise<void> => {
     await deleteUserMediaForMedia(db, mediaID);
     await deleteAppMediaDataForMedia(db, mediaID);
+    // the Hydrus sync record goes too; Hydrus itself isn't touched (specs/16-hydrus-integration)
+    await deleteHydrusRecordForMedia(db, mediaID);
     // tag-ranking comparisons are kept, so history isn't rewritten; their users rebuild without them
     await onMediaDeleted(db, mediaID);
 }
 
 /**
  * Removes everything a user owns in the user-data tables: core data, installed apps, app data, documents, saved
- * searches and tag-ranking data. Whoever deletes a user (service/userService.ts has no such function yet) must call
- * this for them. Collections belong to the collections code, which has to clear its own rows. Runs inside the
- * caller's transaction,
- * like deleteUserDataForMedia.
+ * searches and tag-ranking data. If they're the user linked to Hydrus, the link is cleared. Whoever deletes a user
+ * (service/userService.ts has no such function yet) must call this for them. Collections belong to the collections
+ * code, which has to clear its own rows. Runs inside the caller's transaction, like deleteUserDataForMedia.
  */
 const deleteUserDataForUser = async (db, userID: number): Promise<void> => {
     await deleteUserMediaForUser(db, userID);
@@ -210,6 +222,7 @@ const deleteUserDataForUser = async (db, userID: number): Promise<void> => {
     await deleteAppDocumentsForUser(db, userID);
     await deleteSavedSearchesForUser(db, userID);
     await deleteRankDataForUser(db, userID);
+    await unlinkHydrusUser(db, userID);
 }
 
-export { getUserMedia, applyUserMediaChanges, deleteUserDataForMedia, deleteUserDataForUser, MAX_BATCH };
+export { getUserMedia, applyUserMediaChanges, writeUserMediaInTransaction, deleteUserDataForMedia, deleteUserDataForUser, MAX_BATCH };

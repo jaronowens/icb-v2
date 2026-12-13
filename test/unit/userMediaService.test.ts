@@ -3,6 +3,7 @@ import { createTestDb, insertTestMedia, insertTestUser } from '../helpers';
 import {
     getUserMedia, applyUserMediaChanges, deleteUserDataForMedia, deleteUserDataForUser, MAX_BATCH,
 } from '../../service/userMediaService';
+import { writeHydrusRecord, getHydrusRecords, setHydrusConnection, getHydrusConnection } from '../../repository/hydrus';
 import { withTransaction } from '../../util/transaction';
 
 /* Rejects with an http-errors 400 whose list of bad entries (err.errors) matches `expected` on index and mediaID. */
@@ -320,6 +321,27 @@ describe('userMediaService', () => {
             assert.equal(await rowCount('SavedSearches', `userID = ${bob.id}`), 1);
             // the Users row is the caller's to delete
             assert.equal(await rowCount('Users', `id = ${alice.id}`), 1);
+        });
+
+        it('deleteUserDataForMedia drops that media\'s Hydrus record, and deleteUserDataForUser clears a Hydrus link to that user', async () => {
+            for (const mediaID of media.slice(0, 2)) {
+                await writeHydrusRecord(db, {
+                    mediaID, userID: alice.id, tagServices: ['t'], tags: new Map([['t', ['cat']]]), ratingService: 's', rating: 3,
+                    reactionService: null, reaction: null, syncedAt: 0,
+                });
+            }
+            const connection = {
+                url: 'http://localhost:45869', accessKey: 'a'.repeat(64), userID: alice.id, tagServices: ['t'], pushTagService: 't',
+                ratingService: 's', reactionService: null,
+            };
+            await setHydrusConnection(db, connection);
+            await inTransaction(() => deleteUserDataForMedia(db, media[0]));
+            assert.deepEqual([...(await getHydrusRecords(db, media)).keys()], [media[1]]);
+            assert.equal(await rowCount('HydrusTags', `mediaID = ${media[0]}`), 0);
+            await inTransaction(() => deleteUserDataForUser(db, bob.id));
+            assert.equal((await getHydrusConnection(db)).userID, alice.id, 'another user\'s delete leaves the link');
+            await inTransaction(() => deleteUserDataForUser(db, alice.id));
+            assert.deepEqual(await getHydrusConnection(db), { ...connection, userID: null });
         });
 
         it('do nothing for media or a user with no data', async () => {

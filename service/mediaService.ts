@@ -5,6 +5,7 @@ import { MediaNode, MediaFile, MediaDetail } from "../entity/mediaNode";
 import { localFileNode } from "../entity/localFileNode";
 import { getMedia, getMediaById, getMediaRowsByIds, getUnmountedMedia, getMediaByHash, insertMedia, mountMedia } from "../repository/media";
 import { insertLocalNodes, getLocalNodesForMedia, getLocalNodeBySource, linkLocalNode } from "../repository/local";
+import { getHydrusSyncedAt } from "../repository/hydrus";
 import { initializeLocalNode } from "./localFileService";
 import { inspectFile } from "./fileCheck";
 import { isValidFile, getFileExtension } from "../util/fileTypes";
@@ -161,6 +162,8 @@ const getMediaDetail = async (db, user: CurrentUser | null, id: number, rawQuery
         }));
         detail = { ...toMediaNode(row), isMounted: true, files };
     }
+    const syncedAt = await getHydrusSyncedAt(db, id);
+    detail.hydrus = syncedAt === null ? null : { syncedAt };
     if (includes.user) {
         const [data] = await getUserMedia(db, user, [id]);
         detail.user = { rating: data.rating, reaction: data.reaction, views: data.views, chances: data.chances, picks: data.picks };

@@ -36,6 +36,7 @@ interface MediaFile {
 interface MediaDetail extends MediaNode {
     isMounted: boolean;
     files: MediaFile[];
+    hydrus?: { syncedAt: number } | null; // when the item last synced with Hydrus; null if it never has (specs/16-hydrus-integration)
 }
 
 export { MediaNode, MediaFile, MediaDetail };

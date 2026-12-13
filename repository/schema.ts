@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 
 /* Schema version, stored in PRAGMA user_version. Bump it and add an entry to `migrations` to change the schema. */
-const CURRENT_VERSION: number = 1;
+const CURRENT_VERSION: number = 2;
 
 /*
  * Stored in PRAGMA application_id by migration 1. Databases from before the schema reset (specs/cleanup) don't have it,
@@ -198,6 +198,27 @@ const migrations: Record<number, (db) => Promise<void>> = {
             userID INTEGER PRIMARY KEY REFERENCES Users(id),
             modelVersion INTEGER NOT NULL,
             stale INTEGER NOT NULL DEFAULT 0)`);
+    },
+    2: async (db) => {
+        // The Hydrus sync record (specs/16-hydrus-integration): what Hydrus looked like for each linked media item at its
+        // last sync. A recorded rating or reaction counts only while its userID and service key match the connection's
+        // settings, so changing either needs no update here. tagServices is the JSON array of tag services this item
+        // has a record for; a service missing from it gets first-sync rules.
+        await db.run(`CREATE TABLE HydrusMedia (
+            mediaID INTEGER PRIMARY KEY REFERENCES Media(id),
+            userID INTEGER REFERENCES Users(id),
+            tagServices TEXT NOT NULL DEFAULT '[]',
+            ratingService TEXT,
+            rating INTEGER CHECK (rating BETWEEN 0 AND 5),
+            reactionService TEXT,
+            reaction TEXT CHECK (reaction IN ('like', 'dislike')),
+            syncedAt INTEGER NOT NULL)`);
+        // tag is exactly as Hydrus stores it
+        await db.run(`CREATE TABLE HydrusTags (
+            mediaID INTEGER NOT NULL REFERENCES Media(id),
+            serviceKey TEXT NOT NULL,
+            tag TEXT NOT NULL,
+            PRIMARY KEY (mediaID, serviceKey, tag))`);
     },
 };
 

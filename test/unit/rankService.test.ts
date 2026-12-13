@@ -4,7 +4,7 @@ import {
     recordComparison, listComparisons, undoLatest, listTagAffinities, getRankExclusions, putRankExclusions, rebuild,
     getMatchup, getAgreement, mergeRankDataForMedia, averageRanks,
 } from '../../service/rankService';
-import { renameOrMergeTag, removeTag } from '../../service/tagService';
+import { renameOrMergeTag, removeTag, setMediaTags } from '../../service/tagService';
 import { deleteUserDataForMedia, deleteUserDataForUser } from '../../service/userMediaService';
 import { getRankScores } from '../../repository/rank';
 import { MODEL_VERSION, SIGMA0 } from '../../service/rankModel';
@@ -278,6 +278,25 @@ describe('rankService', () => {
             assert.deepEqual(await getRankExclusions(db, alice), { patterns: ['keep', 'meta:', 'new'] });
             assert.deepEqual(await getRankExclusions(db, bob), { patterns: ['keep'] });
             assert.equal(await stale(bob), 1, 'bob\'s list now names the surviving tag');
+        });
+
+        it('changing a media item\'s tags marks only the users comparing it, and the next read matches a full rebuild', async () => {
+            const [a, b, c, d] = await tagged(['x'], ['y'], ['z'], ['w']);
+            await compare(alice, a, b);
+            await compare(bob, c, d);
+            await listTagAffinities(db, alice, {});
+            await listTagAffinities(db, bob, {});
+            assert.equal(await stale(alice), 0);
+            await setMediaTags(db, a, ['x']);
+            assert.equal(await stale(alice), 0, 'the same tags again change nothing');
+            await setMediaTags(db, a, ['x', 'new']);
+            assert.equal(await stale(alice), 1);
+            assert.equal(await stale(bob), 0);
+            await listTagAffinities(db, alice, {});
+            assert.ok((await affinityRows(alice)).some(row => row.name === 'new'), 'the new tag gets an affinity');
+            const afterRead = await affinityRows(alice);
+            await rebuild(db, alice);
+            approxEqual(await affinityRows(alice), afterRead);
         });
 
         it('a media delete keeps its comparisons, and the replay skips them', async () => {

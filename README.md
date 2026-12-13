@@ -83,6 +83,12 @@ Compiled output lives only in `/build`, which is git-ignored and regenerated on 
 | `/rank/exclusions` | PUT | Replaces that list. Returns `204`. |
 | `/rank/rebuild` | POST | Rebuilds the current user's tag affinities from their comparisons. Returns `204`. |
 | `/rank/agreement` | GET | Compares rank scores with the current user's star ratings. |
+| `/hydrus` | GET | Returns the Hydrus connection (never its access key) and whether Hydrus answers. |
+| `/hydrus` | PUT | Creates or changes the Hydrus connection. Returns `201` when created. |
+| `/hydrus` | DELETE | Removes the Hydrus connection and the sync record. Mimi's data stays. Returns `204`. |
+| `/hydrus/services` | GET | Lists Hydrus's services, for choosing settings. |
+| `/hydrus/sync` | POST | Starts a sync of tags and ratings with Hydrus, or a dry run. Returns `202`. |
+| `/hydrus/sync` | GET | Returns the sync job's progress and the last report. |
 
 
 *Detailed usage descriptions of endpoints and their usage will go under the headers below as they are created.*
@@ -207,7 +213,7 @@ curl -X PUT http://localhost:<port>/collection/order \
   -d '{"order":[3,1,2]}'
 ```
 
-**Note:** `DELETE /media` isn't implemented yet. When it is, deleting a media node must also remove it from every collection and clear any `coverMediaID` that points at it. It must also call `deleteUserDataForMedia(db, mediaID)` (in `service/userMediaService.ts`), which removes that media's `UserMedia` and `AppMediaData` rows. Until then, nothing calls it.
+**Note:** `DELETE /media` isn't implemented yet. When it is, deleting a media node must also remove it from every collection and clear any `coverMediaID` that points at it. It must also call `deleteUserDataForMedia(db, mediaID)` (in `service/userMediaService.ts`), which removes that media's `UserMedia`, `AppMediaData` and Hydrus sync record rows. Until then, nothing calls it.
 
 #### `/user`
 
@@ -426,6 +432,50 @@ curl "http://localhost:<port>/media?sort=rank&include=rank&count=20" -H "Authori
 
 #### `/hydrus`
 
+Links Mimi to a [Hydrus](https://hydrusnetwork.github.io/hydrus/) client through its [Client API](https://hydrusnetwork.github.io/hydrus/developer_api.html), and syncs tags, ratings and reactions for the media both sides have. The design is in [specs/16-hydrus-integration/spec.md](specs/16-hydrus-integration/spec.md). Mimi works the same with no connection.
+
+- **Linking is by hash.** A Media row is linked when Hydrus has a file with the same sha256 in a local file domain (not only in the trash). Media Hydrus doesn't have is never sent to it.
+- **The linked user.** One Mimi user's `rating` and `reaction` sync with Hydrus. Tags are shared by every user, so they always sync. The linked user is the only one who can change the connection, list services or sync; anyone logged in can read `GET /hydrus`.
+- **The record.** Mimi keeps what Hydrus looked like for each linked item at the last sync. Each sync compares Mimi now, Hydrus now and the record, and copies whatever changed on one side to the other. When both sides changed a rating, **Mimi wins**. The first sync of an item merges both sides and removes nothing.
+- **Tags** sync in Hydrus's stored form (no siblings or parents). Tags added in Mimi go to `pushTagService`. A tag removed in Mimi is deleted from every synced Hydrus service that has it.
+- **Syncs only run when asked**, in the background, one at a time. A dry run reports what a real sync would change and changes nothing.
+
+**Setting up:**
+
+1. In Hydrus, open `services > review services > client api` and add an access key with these permissions: *search for and fetch files*, *edit file tags* and *edit file ratings*.
+2. Connect: `PUT /hydrus` with `{ "accessKey": "<key>" }`. Everything else has a default: the URL `http://localhost:45869`, every local tag service, pushing to `my tags`, and the only 0–5 numerical rating service and the only like/dislike service, if there's exactly one of each. The caller becomes the linked user.
+3. Preview: `POST /hydrus/sync` with `{ "dryRun": true }`, then read the report from `GET /hydrus/sync`.
+4. Sync: `POST /hydrus/sync` with `{}`. Repeat whenever you want the two sides brought together.
+
+| Endpoint | Body | Success | Errors |
+| -------- | ---- | ------- | ------ |
+| `GET /hydrus` | | `200` the connection and its `state` | `401`, `404` no connection |
+| `PUT /hydrus` | `{ url?, accessKey?, userID?, tagServices?, pushTagService?, ratingService?, reactionService? }` | `201` created, `200` changed | `400` bad value, unknown service or refused key, `401`, `403` not the linked user, `409` a sync is running, `502` Hydrus can't be reached |
+| `DELETE /hydrus` | | `204` | `401`, `403`, `404`, `409` |
+| `GET /hydrus/services` | | `200` array of `{ key, name, type, typePretty, minStars?, maxStars?, allowsZero? }` | `401`, `403`, `404`, `502` |
+| `POST /hydrus/sync` | `{ dryRun?, media? }` | `202` `{ status, report }` | `400` bad body, unknown media or missing permissions, `401`, `403`, `404`, `409` already running, `502` |
+| `GET /hydrus/sync` | | `200` `{ status, report }` | `401`, `403`, `404` |
+
+**Fields:**
+
+- `GET /hydrus` and `PUT /hydrus` answer with the settings, `hasAccessKey: true` in place of the key, `state` (`connected`, `unreachable` or `unauthorized`), `hydrusVersion`, `apiVersion` and `missingPermissions`.
+- `ratingService` must be a numerical service with 0 to 5 stars that allows zero; `reactionService` a like/dislike service. Either can be `null` to not sync it. Removing a service from `tagServices` forgets its part of the record, so adding it back later starts with a first sync for it.
+- `media` in `POST /hydrus/sync` limits the sync to those media IDs.
+- The report is `{ dryRun, state, startedAt, finishedAt, error?, totals, items, skippedTags, displayOnlyTags }`. `items` lists only media with a change, a conflict or a skip. `skippedTags` are Hydrus tags Mimi can't hold (such as ones starting with `-`). `displayOnlyTags` counts tags Hydrus shows only through parents, which this version doesn't sync. Only the last report is kept, until the server restarts.
+- `GET /media/:id` includes `hydrus: { syncedAt }` for a linked item, or `null`.
+
+**Example:**
+
+```
+curl -X PUT http://localhost:<port>/hydrus -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+  -d '{"accessKey":"<64 hex characters>"}'
+
+curl -X POST http://localhost:<port>/hydrus/sync -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+  -d '{"dryRun":true}'
+
+curl http://localhost:<port>/hydrus/sync -H "Authorization: Bearer <token>"
+```
+
 ### Available Commands
 ``npm run build``
 
@@ -483,5 +533,5 @@ The features below are planned to be implemented. They are listed roughly in ord
 | User Data                                                               | Set media as favorites, and collect usage data on media. Expose endpoints to allow for user data to be changed by API requests with the proper permissions.                                                                        | ✅            | [yes](specs/13-user-data/spec.md)          |
 | Chances                                                                 | Add a `chances` counter (times media was shown where it could be picked) so pick rates aren't diluted by display-only views.                                                                                                       | ✅            | [yes](specs/14-chances/spec.md)            |
 | Trueskill/OpenSkill                                                     | Add endpoints to support learning a user's tag preferences by showing them two media items and asking which one they prefer.                                                                                                       | ✅            | [yes](specs/trueskill/claude-spec.md)      |
-| [Hydrus](https://hydrusnetwork.github.io/hydrus/index.html) Integration | Uses the [Hydrus Client API]([https://hydrusnetwork.github.io/hydrus/](https://hydrusnetwork.github.io/hydrus/client_api.html)) to sync ICB's state with Hydrus and allow for changes to relevant user data to also affect Hydrus. | ❌            | -                                          |
+| [Hydrus](https://hydrusnetwork.github.io/hydrus/index.html) Integration | Uses the [Hydrus Client API](https://hydrusnetwork.github.io/hydrus/developer_api.html) to sync ICB's state with Hydrus and allow for changes to relevant user data to also affect Hydrus. Tags and ratings sync both ways; loaned media (browsing and importing Hydrus files) is next. | Partly        | [yes](specs/16-hydrus-integration/spec.md) |
 

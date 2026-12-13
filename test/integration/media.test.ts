@@ -159,9 +159,10 @@ describe('GET /media/:id and /media/unmounted', () => {
     it('returns a duplicate set with every file, representative first', async () => {
         const entry = await entryNamed('scene-a.png', 'scene-a-copy.png');
         const res = await request(app).get(`/media/${entry.id}`).expect(200).expect('Content-Type', /json/);
-        const { isMounted, files, ...fields } = res.body;
+        const { isMounted, files, hydrus, ...fields } = res.body;
         assert.deepEqual(fields, entry, 'same fields as the GET /media entry');
         assert.equal(isMounted, true);
+        assert.equal(hydrus, null, 'never synced with Hydrus');
         assert.deepEqual(files.map(file => file.name).sort(), ['scene-a-copy.png', 'scene-a.png']);
         assert.deepEqual(files.map(file => file.id), files.map(file => file.id).sort((a, b) => a - b), 'ordered by id');
         assert.equal(files[0].source, entry.source, 'representative first');
@@ -194,7 +195,7 @@ describe('GET /media/:id and /media/unmounted', () => {
         assert.deepEqual(res.body, {
             id: unmountedID, name: null, width: null, height: null, extension: null, isVideo: null, source: null,
             tags: ['kept-tag'], imageURL: null, imageHash: 'no-such-file', previewURL: null,
-            isMounted: false, files: [],
+            isMounted: false, files: [], hydrus: null,
         });
     });
 

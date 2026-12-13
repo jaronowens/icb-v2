@@ -24,16 +24,17 @@ describe('migrate', () => {
     beforeEach(async () => { db = await createTestDb(); });
     afterEach(async () => { await db.close(); });
 
-    it('takes an empty database to version 1, stamped with the application id', async () => {
-        assert.equal(CURRENT_VERSION, 1);
-        assert.equal((await db.get('PRAGMA user_version')).user_version, 1);
+    it('takes an empty database to version 2, stamped with the application id', async () => {
+        assert.equal(CURRENT_VERSION, 2);
+        assert.equal((await db.get('PRAGMA user_version')).user_version, 2);
         assert.equal((await db.get('PRAGMA application_id')).application_id, APPLICATION_ID);
     });
 
     it('creates every table with its columns', async () => {
         const tables = (await db.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")).map(row => row.name);
         assert.deepEqual(tables.sort(), [
-            'AppDocuments', 'AppMediaData', 'Collections', 'Collections_Media', 'Comparisons', 'Local', 'Media', 'Media_Tags',
+            'AppDocuments', 'AppMediaData', 'Collections', 'Collections_Media', 'Comparisons', 'HydrusMedia', 'HydrusTags',
+            'Local', 'Media', 'Media_Tags',
             'RankExclusions', 'RankState', 'SavedSearches', 'Settings', 'TagAffinities', 'Tags', 'UserApps', 'UserMedia', 'Users',
         ]);
         const expected: Record<string, string[]> = {
@@ -55,6 +56,8 @@ describe('migrate', () => {
             TagAffinities: ['userID', 'tagID', 'mu', 'sigma', 'comparisons'],
             RankExclusions: ['userID', 'pattern'],
             RankState: ['userID', 'modelVersion', 'stale'],
+            HydrusMedia: ['mediaID', 'userID', 'tagServices', 'ratingService', 'rating', 'reactionService', 'reaction', 'syncedAt'],
+            HydrusTags: ['mediaID', 'serviceKey', 'tag'],
         };
         for (const [table, names] of Object.entries(expected)) {
             assert.deepEqual(await columns(db, table), names, table);
@@ -167,6 +170,29 @@ describe('migrate', () => {
             await assert.rejects(migrate(old), /predates the schema reset.*Delete db\/media\.sqlite3/);
             assert.deepEqual(await schemaSnapshot(old), before);
             assert.equal((await old.get('PRAGMA user_version')).user_version, 10);
+        } finally {
+            await old.close();
+        }
+    });
+
+    it('migration 2 adds the Hydrus record and keeps existing data', async () => {
+        const old = await openEmpty();
+        try {
+            await migrateTo(old, 1);
+            const [mediaID] = await insertTestMedia(old, 1);
+            await old.run('INSERT INTO UserMedia (userID, mediaID, rating, createdAt, updatedAt) VALUES (1, ?, 3, 0, 0)', [mediaID]);
+            await migrate(old);
+            assert.equal((await old.get('PRAGMA user_version')).user_version, 2);
+            assert.equal((await old.get('SELECT rating FROM UserMedia WHERE mediaID = ?', [mediaID])).rating, 3);
+
+            await old.run(`INSERT INTO HydrusMedia (mediaID, userID, ratingService, rating, syncedAt) VALUES (?, 1, 'svc', 0, 0)`, [mediaID]);
+            await old.run(`INSERT INTO HydrusTags (mediaID, serviceKey, tag) VALUES (?, 'svc', 'cat')`, [mediaID]);
+            assert.equal((await old.get('SELECT tagServices FROM HydrusMedia')).tagServices, '[]');
+            await assert.rejects(old.run(`INSERT INTO HydrusTags (mediaID, serviceKey, tag) VALUES (?, 'svc', 'cat')`, [mediaID]), /UNIQUE/);
+            await assert.rejects(old.run(`INSERT INTO HydrusTags (mediaID, serviceKey, tag) VALUES (999, 'svc', 'cat')`), /FOREIGN KEY/);
+            await assert.rejects(old.run(`INSERT INTO HydrusMedia (mediaID, syncedAt) VALUES (999, 0)`), /FOREIGN KEY/);
+            await assert.rejects(old.run(`UPDATE HydrusMedia SET rating = 6`), /CHECK/);
+            await assert.rejects(old.run(`UPDATE HydrusMedia SET reaction = 'meh'`), /CHECK/);
         } finally {
             await old.close();
         }
