@@ -36,3 +36,13 @@ A modifed session that uses loaned media from Hydrus to sift through a queue of 
 - The user gets a small UI item that allows them to set `reaction`, `rating`, and to save the image for a list that shows up at the end. They can also ignore the image to move on to the next one.
 - Once the user is done selecting media, show them their final list and give them the option as to whether they want to import the nodes to Mimi, add them to the 'my files' domain in Hydrus, and/or add them to a collection.
 - Ignored media from "Discover" gets removed from Hydrus. Passed over nodes can show up in future Discovers.
+
+## Notes from spec 16
+
+*Added by Claude after [spec 16](../16-hydrus-integration/spec.md) (linking and syncing tags and ratings) was built. These are recommendations for the loaned-media spec (17) that came up while planning 16 but weren't written down anywhere else.*
+
+1. **Create a Media row the first time a loaned file is used.** This avoids "virtual" media, and answers the user-data question above: once a row exists, user data, comparisons and ranking work with no new cross-linking. It also gives Discover a way to remember which files it has shown, so passed-over files can come back later.
+2. **Pass files and thumbnails through Mimi.** The front end can't hold the access key, so Mimi proxies them (Hydrus has `/get_files/file` and `/get_files/thumbnail`). `imageURL` and `previewURL` need a form that points at Mimi's proxy. When Hydrus is offline, those requests should fail cleanly.
+3. **Discover's ignored files go to Hydrus's trash**, which is reversible, rather than being deleted permanently.
+4. **The access key needs more permissions:** importing files, managing file domains, and deleting files (for Discover).
+5. **Reuse spec 16's pieces:** the `HydrusClient`, the linked user and the sync record. A bought file is just a new link, and its next sync fills in its tags and ratings.

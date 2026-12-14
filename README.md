@@ -1,6 +1,6 @@
 ## Overview
 
-The Image Collection Backend (ICB) is a REST API that indexes image files and web-safe video files from local directories that are provided at runtime from `/directories.json`, and stores them in a Sqlite database along with relevant metadata. These images are then made available at various endpoints that allow for organization, filtering, and displaying the media in a front-end application.
+Mimi-API (formerly Image Collection Backend, or ICB) is a REST API that indexes image files and web-safe video files from local directories that are provided at runtime from `/directories.json`, and stores them in a Sqlite database along with relevant metadata. These images are then made available at various endpoints that allow for organization, filtering, and displaying the media in a front-end application.
 
 This is a hobby project, and as such is currently intended to run locally, and be accessed by a front-end that also runs locally.
 
@@ -12,7 +12,7 @@ Media nodes persist between server restarts, and images are linked to their rele
 Byte-for-byte duplicate files are merged into the same Media node, which is identified by the sha256 of the file's bytes (`imageHash`, 64 lowercase hex characters). Copies that are resized or compressed differently are separate nodes; a system to sort out these near-matches is planned as a future feature.
 
 #### Loading Local Media
-In order to use ICB, first load images that you want to be made available. On server start, the app checks `directories.json` for each `name`/`path` provided, and either creates or re-mounts the images to media nodes.
+In order to use Mimi-API, first load images that you want to be made available. On server start, the app checks `directories.json` for each `name`/`path` provided, and either creates or re-mounts the images to media nodes.
 
 Supported file types are `jpg`, `jpeg`, `png`, `webp`, `gif`, `mp4` and `webm`, in any case (`photo.JPG` is a `jpg`). Each file's header is checked before it's added: a file whose contents don't match its extension (a text file named `.png`, say) is skipped with a warning and gets no Media node. A file whose header is fine but whose data is damaged is still added, but gets no thumbnail.
 
@@ -533,5 +533,5 @@ The features below are planned to be implemented. They are listed roughly in ord
 | User Data                                                               | Set media as favorites, and collect usage data on media. Expose endpoints to allow for user data to be changed by API requests with the proper permissions.                                                                        | ✅            | [yes](specs/13-user-data/spec.md)          |
 | Chances                                                                 | Add a `chances` counter (times media was shown where it could be picked) so pick rates aren't diluted by display-only views.                                                                                                       | ✅            | [yes](specs/14-chances/spec.md)            |
 | Trueskill/OpenSkill                                                     | Add endpoints to support learning a user's tag preferences by showing them two media items and asking which one they prefer.                                                                                                       | ✅            | [yes](specs/trueskill/claude-spec.md)      |
-| [Hydrus](https://hydrusnetwork.github.io/hydrus/index.html) Integration | Uses the [Hydrus Client API](https://hydrusnetwork.github.io/hydrus/developer_api.html) to sync ICB's state with Hydrus and allow for changes to relevant user data to also affect Hydrus. Tags and ratings sync both ways; loaned media (browsing and importing Hydrus files) is next. | Partly        | [yes](specs/16-hydrus-integration/spec.md) |
+| [Hydrus](https://hydrusnetwork.github.io/hydrus/index.html) Integration | Uses the [Hydrus Client API](https://hydrusnetwork.github.io/hydrus/developer_api.html) to sync Mimi-API's state with Hydrus and allow for changes to relevant user data to also affect Hydrus. Tags and ratings sync both ways; loaned media (browsing and importing Hydrus files) is next. | Partly        | [yes](specs/16-hydrus-integration/spec.md) |
 

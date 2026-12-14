@@ -15,7 +15,7 @@ import { createThumbnailService } from '../service/thumbnailService';
 import { createThumbnailJob } from '../service/thumbnailJob';
 import directories from '../directories.json';
 
-const debug = createDebug('icb-v2:server');
+const debug = createDebug('mimi-api:server');
 
 /**
  * Open the database and build the app. One connection for the whole app, stored as a promise
