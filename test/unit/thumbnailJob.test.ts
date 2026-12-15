@@ -107,6 +107,34 @@ describe('thumbnail job', () => {
     });
 });
 
+describe('thumbnail job and deleted media', () => {
+    it('skips a hash removed during the pass without counting a failure', async () => {
+        const { db, thumbnails, thumbnailJob: job } = await createTestApp({
+            thumbnailJob: (db, thumbnails) => createThumbnailJob(db, thumbnails),
+        });
+        const warnings: string[] = [];
+        const warn = console.warn;
+        console.warn = (message: string) => { warnings.push(message); };
+        try {
+            await markUnhashable(db, 'truncated.jpg');
+            const wanted = decodable(await fixtureRows(db));
+            const [gone] = wanted;
+            // the row is still in the database, so the pass lists it, as when a delete lands mid-pass
+            await thumbnails.remove(gone.imageHash);
+            job.trigger();
+            await job.whenIdle();
+            assert.deepEqual(warnings, []);
+            assert.equal(await exists(thumbnails.pathFor(gone.imageHash, THUMBNAIL_SIZE)), false);
+            assert.equal(thumbnails.stats.generated, wanted.length - 1);
+            assert.deepEqual(job.status(), { state: 'idle', done: wanted.length, total: wanted.length });
+        } finally {
+            console.warn = warn;
+            await job.whenIdle();
+            await db.close();
+        }
+    });
+});
+
 describe('thumbnail job and perceptual hashes', () => {
     it("skips a row whose perceptualHash is 'none', even when its file decodes", async () => {
         const { db, thumbnails, thumbnailJob: job } = await createTestApp({

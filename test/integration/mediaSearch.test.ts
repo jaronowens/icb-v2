@@ -615,7 +615,7 @@ describe('/media and the token', () => {
 
         const unauthorized = (test: request.Test) => test.expect(401).expect('WWW-Authenticate', 'Bearer');
 
-        it('answers 401 without a token on every route, the 501 DELETE included', async () => {
+        it('answers 401 without a token on every route, the DELETE routes included', async () => {
             const id = media[0].id;
             await unauthorized(request(app).get('/media'));
             await unauthorized(request(app).get('/media?include=user'));
@@ -623,8 +623,11 @@ describe('/media and the token', () => {
             await unauthorized(request(app).get(`/media/${id}`));
             await unauthorized(request(app).post('/media').send({ filepath: '/x/y.png' }));
             await unauthorized(request(app).put(`/media/${id}?tags=%5B%22a%22%5D`));
-            await unauthorized(request(app).delete('/media'));
+            await unauthorized(request(app).delete('/media').send({ media: [id] }));
             await unauthorized(request(app).delete(`/media/${id}`));
+            await unauthorized(request(app).get('/media/deleted'));
+            await unauthorized(request(app).delete(`/media/deleted/${'a'.repeat(64)}`));
+            assert.equal((await db.get('SELECT COUNT(*) AS n FROM Media WHERE id = ?', [id])).n, 1, 'nothing was deleted');
         });
 
         it('checks the token before the request: a bad query without a token is a 401, not a 400', async () => {
@@ -679,8 +682,9 @@ describe('/media and the token', () => {
             assert.deepEqual(got.map(entry => entry.id), [id]);
             assert.deepEqual(got[0].user, { rating: 3, reaction: 'like', views: 0, chances: 0, picks: 2 });
             await request(app).put(`/media/${id}?tags=${encodeURIComponent(JSON.stringify(['a']))}`).expect(200);
-            await request(app).delete('/media').expect(501);
-            await request(app).delete(`/media/${id}`).expect(501);
+            await request(app).delete('/media').expect(400);
+            await request(app).delete('/media/999999').expect(404);
+            await request(app).get('/media/deleted').expect(200);
         });
 
         it('serves the image files and thumbnails without a token', async () => {

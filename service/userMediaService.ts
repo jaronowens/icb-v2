@@ -195,10 +195,10 @@ const writeUserMediaInTransaction = async (db, userID: number, changes: { mediaI
 }
 
 /**
- * Removes every user's core and app data for a media node. Whoever deletes a Media row (the future DELETE /media) must
- * call this for it; nothing does yet, as that route is a 501. PRAGMA foreign_keys is off, so nothing cascades.
- * Runs inside the caller's transaction (withTransaction calls don't nest), so the Media row and its user data go
- * together, alongside the collection cleanup.
+ * Removes every user's core and app data for a media node. purgeMediaRows (service/mediaDeletionService.ts) calls this
+ * for each Media row it deletes, before the row itself: these tables have no ON DELETE action, so the foreign keys
+ * would refuse the delete otherwise. Runs inside the caller's transaction (withTransaction calls don't nest), so the
+ * Media row and its user data go together, alongside the collection cleanup.
  */
 const deleteUserDataForMedia = async (db, mediaID: number): Promise<void> => {
     await deleteUserMediaForMedia(db, mediaID);

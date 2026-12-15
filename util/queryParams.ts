@@ -408,4 +408,5 @@ export {
     savedQueryToRaw,
     parseAppID,
     parseIdList,
+    parseHash,
 };

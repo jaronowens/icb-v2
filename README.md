@@ -42,7 +42,11 @@ Compiled output lives only in `/build`, which is git-ignored and regenerated on 
 | Route    | Method | Function                                                                                              |
 | -------- | ------ | ----------------------------------------------------------------------------------------------------- |
 | `/media` | GET    | Returns the mounted media, filtered by optional query parameters (see below).                         |
-| `/media` | POST | Adds a file from one of the mounted directories without a restart (`{ "filepath": ... }`). Returns `201` for a new Media node, `200` for a known one, and `400` for an unsupported or invalid file. |
+| `/media` | POST | Adds a file from one of the mounted directories without a restart (`{ "filepath": ... }`). Returns `201` for a new Media node, `200` for a known one, `409` for a file whose media was deleted, and `400` for an unsupported or invalid file. |
+| `/media/:id` | DELETE | Deletes one media node and everything attached to it, and blacklists its hash. Files on disk are untouched. Returns `204`. |
+| `/media` | DELETE | Deletes up to 500 media nodes in one go (`{ "media": [ids] }`). Returns `{ deleted, notFound }`. |
+| `/media/deleted` | GET | Lists deleted media (the blacklist), newest first, with what each item was and any of its files still on disk. |
+| `/media/deleted/:hash` | DELETE | Restores a deleted hash. Files with that hash get a new media node, with no tags or user data. |
 | `/user/login` | POST | Exchanges a username and PIN for a 30-day bearer token. No token needed. |
 | `/user` | GET | Returns the current user's username, display name and whether they have a PIN. |
 | `/user` | POST | Signs up a new user. No token needed. Refused with `409` until `default` has a PIN. |
@@ -145,6 +149,27 @@ GET /media?tags=%5B%22elf%22%2C%5B%22sfw%22%2C%22-nsfw%22%5D%5D   (URL-encoded, 
 
 **Note:** `name`, `extension` and `isVideo` only match each item's *representative* file: the lowest-id file with that image hash, whose fields `GET /media` returns. When identical files share one Media node (say `scene-a.png` and `scene-a-copy.png`), searching for the other file's name or extension won't find the item. Which file is the representative depends on the order files were first indexed, so this can differ between machines. Use `GET /media/:id` to see every file behind an item. An option to search across all of an item's files is planned.
 
+##### Deleting media
+
+`DELETE /media/:id` deletes one media node. `DELETE /media` with `{ "media": [3, 8, 21] }` deletes 1 to 500 of them in one transaction, and answers `{ "deleted": [3, 8], "notFound": [21] }`: IDs with no media node are skipped, so retrying a request is harmless. A missing or empty list, more than 500 IDs, anything other than positive whole numbers, or any other field gets `400`. Any signed-in user can delete media, as they can edit tags.
+
+Deleting removes the media node and everything attached to it: its tags (the tags themselves stay, even at a count of 0), **every** user's rating, reaction, counters and app data for it, its place in every collection (a collection whose cover it was has no cover after), and its Hydrus sync record. Its thumbnail is deleted. Tag-ranking comparisons are kept, and the users who made them get their ranking rebuilt without it.
+
+**Files on disk are never touched, and neither is Hydrus.** Instead, the item's sha256 hash goes on a **blacklist**, so its files stay hidden while they're still on disk: startup sync still indexes them, but makes no media node for them, and `POST /media` for one answers `409` with `{ error, imageHash }`. To get rid of a file itself, delete it outside Mimi.
+
+`GET /media/deleted` lists the blacklist, newest first:
+
+```json
+[{ "imageHash": "<64 hex>", "deletedAt": 1765750000000, "name": "blurry.jpg", "extension": "jpg",
+   "tags": ["blurry", "cat"], "files": [{ "imageURL": "http://localhost:3000/cats/blurry.jpg" }] }]
+```
+
+`name`, `extension` and `tags` are a snapshot from when the item was deleted, only so you can tell what it was. `name` and `extension` are `null` if it had no file then. `files` are the files with that hash still on disk.
+
+`DELETE /media/deleted/<hash>` restores a hash: 64 hex digits, any case, optionally prefixed with `sha256:`. It answers `{ "imageHash", "mediaID" }`. If files with that hash are on disk, `mediaID` is a **new** media node for them, with no tags or user data: the snapshot's tags aren't applied. Otherwise it's `null`, and a node is made when a file with that hash next appears. A hash that isn't on the blacklist gets `404`, a malformed one `400`.
+
+Code that removes media without blacklisting it, such as merging duplicates, calls `purgeMediaRows` in `service/mediaDeletionService.ts`, inside its own transaction.
+
 #### `/tags`
 
 Every `/tags` route needs a token in multi-user mode, the same as `/media`. In single-user mode no token is needed.
@@ -213,7 +238,7 @@ curl -X PUT http://localhost:<port>/collection/order \
   -d '{"order":[3,1,2]}'
 ```
 
-**Note:** `DELETE /media` isn't implemented yet. When it is, deleting a media node must also remove it from every collection and clear any `coverMediaID` that points at it. It must also call `deleteUserDataForMedia(db, mediaID)` (in `service/userMediaService.ts`), which removes that media's `UserMedia`, `AppMediaData` and Hydrus sync record rows. Until then, nothing calls it.
+**Note:** when a media node is deleted (see [Deleting media](#deleting-media)), it leaves every collection it was in, and a collection whose cover it was has no cover. Those collections get a new `updatedAt`. The other media keep their order. All of this cleanup is in `deleteMedia` and `purgeMediaRows` (`service/mediaDeletionService.ts`).
 
 #### `/user`
 
@@ -534,4 +559,5 @@ The features below are planned to be implemented. They are listed roughly in ord
 | Chances                                                                 | Add a `chances` counter (times media was shown where it could be picked) so pick rates aren't diluted by display-only views.                                                                                                       | ✅            | [yes](specs/14-chances/spec.md)            |
 | Trueskill/OpenSkill                                                     | Add endpoints to support learning a user's tag preferences by showing them two media items and asking which one they prefer.                                                                                                       | ✅            | [yes](specs/trueskill/claude-spec.md)      |
 | [Hydrus](https://hydrusnetwork.github.io/hydrus/index.html) Integration | Uses the [Hydrus Client API](https://hydrusnetwork.github.io/hydrus/developer_api.html) to sync Mimi-API's state with Hydrus and allow for changes to relevant user data to also affect Hydrus. Tags and ratings sync both ways; loaned media (browsing and importing Hydrus files) is next. | Partly        | [yes](specs/16-hydrus-integration/spec.md) |
+| Media Deletion                                                          | Delete media nodes and everything attached to them, with a blacklist of hashes so deleted files on disk stay hidden, and a way to list and restore them.                                                                          | ✅            | [yes](specs/17-media-deletion/spec.md)     |
 

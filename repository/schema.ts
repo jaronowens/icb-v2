@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 
 /* Schema version, stored in PRAGMA user_version. Bump it and add an entry to `migrations` to change the schema. */
-const CURRENT_VERSION: number = 2;
+const CURRENT_VERSION: number = 3;
 
 /*
  * Stored in PRAGMA application_id by migration 1. Databases from before the schema reset (specs/cleanup) don't have it,
@@ -219,6 +219,19 @@ const migrations: Record<number, (db) => Promise<void>> = {
             serviceKey TEXT NOT NULL,
             tag TEXT NOT NULL,
             PRIMARY KEY (mediaID, serviceKey, tag))`);
+    },
+    3: async (db) => {
+        // The blacklist of deleted media (specs/17-media-deletion). A hash here gets no Media row, so a deleted file still
+        // on disk stays hidden. name, extension and tags are a snapshot taken at deletion, only so the user can tell what
+        // an entry was: tags is a JSON array of names, separate from the Tags table. No foreign keys: the table outlives
+        // the rows it describes.
+        await db.run(`CREATE TABLE DeletedMedia (
+            imageHash TEXT NOT NULL PRIMARY KEY,
+            deletedAt INTEGER NOT NULL,
+            name TEXT,
+            extension TEXT,
+            tags TEXT NOT NULL DEFAULT '[]')`);
+        await db.run('CREATE INDEX idx_deletedmedia_deletedAt ON DeletedMedia(deletedAt)');
     },
 };
 

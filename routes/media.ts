@@ -1,12 +1,14 @@
 import { Router } from 'express';
 import createError from 'http-errors';
 import { searchMediaNodes, getMediaDetail, getUnmountedMediaNodes, addLocalFile, updateMediaTags } from '../service/mediaService';
+import { deleteMedia, parseDeleteBody, listDeleted, restoreHash } from '../service/mediaDeletionService';
 import { authenticate, parseId } from './middleware';
 
 // Every route here sits behind requireDatabase (see app.ts), so startup sync has finished before any of them run.
 // Handlers are async and let errors through: Express 5 sends a rejected promise to the error handler in app.ts.
 // Authentication is per-route (not router.use), so a route can't become protected or open by accident because of where it
-// sits. Every route here is protected (authenticate), the 501 DELETE included; in single-user mode that needs no token.
+// sits. Every route here is protected (authenticate); in single-user mode that needs no token. Any authenticated user can
+// delete and restore media, as they can edit tags: media is shared (specs/17-media-deletion).
 // Open routes: none. The image files and thumbnails these entries point to are served outside this router, without a token.
 const router = Router();
 
@@ -44,6 +46,31 @@ router.get('/unmounted', authenticate, async (req, res) => {
     res.json(await getUnmountedMediaNodes(db));
 });
 
+/*
+ * GET the blacklist of deleted media, newest first: [{ imageHash, deletedAt, name, extension, tags, files: [{ imageURL }] }].
+ * name, extension and tags are a snapshot from when it was deleted; files are the files with that hash still on disk.
+ * Registered before /:id, which would otherwise match it.
+ */
+router.get('/deleted', authenticate, async (req, res) => {
+    const db = await req.app.locals.db;
+    res.json(await listDeleted(db));
+});
+
+/*
+ * Restore a deleted hash: <64 hex>, any case, optionally prefixed with sha256:. Answers { imageHash, mediaID }, where
+ * mediaID is a new row for the files with that hash on disk, with no tags or user data, or null if there are none (a
+ * row is then made when one appears). 404 if the hash isn't on the blacklist. Registered before /:id.
+ */
+router.delete('/deleted/:hash', authenticate, async (req, res) => {
+    const db = await req.app.locals.db;
+    const { imageHash, mediaID, created } = await restoreHash(db, req.app.locals.thumbnails ?? null, req.params.hash as string);
+    // a new row needs its perceptual hash, as for POST /media
+    if (created) {
+        req.app.locals.perceptualHashing?.trigger();
+    }
+    res.json({ imageHash, mediaID });
+});
+
 /* GET one media item, mounted or not, with every file behind it. Takes only ?include= and ?apps=, as GET /media does. */
 router.get('/:id', authenticate, async (req, res) => {
     const id = parseId(req.params.id as string);
@@ -55,10 +82,22 @@ router.get('/:id', authenticate, async (req, res) => {
     res.json(media);
 });
 
-/* Register a file in a mounted directory: { "filepath": "<path>" }. 201 for a new image, 200 if it was already known. */
+/*
+ * Register a file in a mounted directory: { "filepath": "<path>" }. 201 for a new image, 200 if it was already known.
+ * 409 { error, imageHash } if its hash was deleted (the blacklist): the file is recorded, but gets no Media row.
+ */
 router.post('/', authenticate, async (req, res) => {
     const db = await req.app.locals.db;
-    const { id, created } = await addLocalFile(db, req.app.locals.directories, req.body?.filepath);
+    const result = await addLocalFile(db, req.app.locals.directories, req.body?.filepath);
+    // answered here, after addLocalFile's transaction committed: throwing inside it would roll back the Local row
+    if (result.blacklisted === true) {
+        res.status(409).json({
+            error: `This file's media was deleted (hash ${result.imageHash}). Restore it with DELETE /media/deleted/${result.imageHash}`,
+            imageHash: result.imageHash,
+        });
+        return;
+    }
+    const { id, created } = result;
     // a new image needs its perceptual hash; the job runs in the background, after the row is committed
     if (created) {
         req.app.locals.perceptualHashing?.trigger();
@@ -76,9 +115,29 @@ router.put('/:id', authenticate, async (req, res) => {
     res.json(await updateMediaTags(db, id, req.query.tags));
 });
 
-/* Deleting media needs a blacklist of image hashes, so files still on disk stay hidden. That's its own spec. */
-router.delete(['/', '/:id'], authenticate, () => {
-    throw createError(501, 'Deleting media is not implemented yet');
+/*
+ * Delete one media item: its row and everything that hangs off it (collections, tags, every user's data, app data, the
+ * Hydrus record), and put its hash on the blacklist so its files stay hidden. Files on disk and Hydrus are untouched.
+ * 204, or 404 if there's no such row.
+ */
+router.delete('/:id', authenticate, async (req, res) => {
+    const id = parseId(req.params.id as string);
+    const db = await req.app.locals.db;
+    const { deleted } = await deleteMedia(db, req.app.locals.thumbnails ?? null, [id]);
+    if (deleted.length === 0) {
+        throw createError(404, `Media ${id} not found`);
+    }
+    res.status(204).end();
+});
+
+/*
+ * Delete several media items in one transaction: { "media": [<id>, ...] }, 1 to 500 IDs. IDs with no row are skipped.
+ * Answers { deleted, notFound }, each in the order given.
+ */
+router.delete('/', authenticate, async (req, res) => {
+    const ids = parseDeleteBody(req.body);
+    const db = await req.app.locals.db;
+    res.json(await deleteMedia(db, req.app.locals.thumbnails ?? null, ids));
 });
 
 export default router;

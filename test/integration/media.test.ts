@@ -228,10 +228,10 @@ describe('PUT /media and DELETE /media', () => {
         assert.match(res.body.error, /Not found/);
     });
 
-    for (const path of ['/media/1', '/media']) {
-        it(`answers 501 for DELETE ${path}`, async () => {
-            const res = await request(app).delete(path).expect(501).expect('Content-Type', /json/);
-            assert.match(res.body.error, /not implemented/);
-        });
-    }
+    it('answers 404 for DELETE /media/:id with no such row, and 400 for DELETE /media with no body', async () => {
+        const one = await request(app).delete('/media/1').expect(404).expect('Content-Type', /json/);
+        assert.match(one.body.error, /Media 1 not found/);
+        const many = await request(app).delete('/media').expect(400).expect('Content-Type', /json/);
+        assert.match(many.body.error, /JSON object/);
+    });
 });

@@ -1,4 +1,5 @@
 import { localFileNode } from "../entity/localFileNode";
+import { chunk } from "../util/chunk";
 const tableName: string = 'Local';
 
 /* Rows per statement. 500 rows * 12 columns stays well under SQLite's bound-parameter limit (32766). */
@@ -105,7 +106,24 @@ const getLocalNodesForMedia = async (db, mediaID: number) => {
 }
 
 const getLocalNodeBySource = async (db, source: string) => {
-    return db.get(`SELECT id, mediaID FROM ${tableName} WHERE source = ?`, [source]);
+    return db.get(`SELECT id, mediaID, imageHash FROM ${tableName} WHERE source = ?`, [source]);
+}
+
+/* Every Local file with one of `hashes`, linked or not, lowest id first. For the blacklist (specs/17-media-deletion). */
+const getLocalNodesByHash = async (db, hashes: string[]): Promise<{ id: number, imageHash: string, imageURL: string }[]> => {
+    const rows = [];
+    for (const hashChunk of chunk(hashes)) {
+        rows.push(...await db.all(
+            `SELECT id, imageHash, imageURL FROM ${tableName} WHERE imageHash IN (${hashChunk.map(() => '?').join(', ')}) ORDER BY id`,
+            hashChunk
+        ));
+    }
+    return rows;
+}
+
+/* Links every Local file with `imageHash` to `mediaID`. */
+const linkLocalNodesByHash = async (db, imageHash: string, mediaID: number) => {
+    await db.run(`UPDATE ${tableName} SET mediaID = ? WHERE imageHash = ?`, [mediaID, imageHash]);
 }
 
 const linkLocalNode = async (db, localID: number, mediaID: number) => {
@@ -123,4 +141,6 @@ export {
     getLocalNodesForMedia,
     getLocalNodeBySource,
     linkLocalNode,
+    getLocalNodesByHash,
+    linkLocalNodesByHash,
 };

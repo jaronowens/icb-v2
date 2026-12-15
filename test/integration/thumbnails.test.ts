@@ -99,6 +99,14 @@ describe('GET /thumbnails', () => {
         assert.match(res.body.error, /Not found/);
     });
 
+    it('answers 404 for a removed hash until it is allowed again', async () => {
+        const entry = entryNamed('checker-b.jpg');
+        await thumbnails.remove(hexOf(entry));
+        await request(app).get(thumbnailPath(entry)).expect(404);
+        thumbnails.allow(hexOf(entry));
+        await request(app).get(thumbnailPath(entry)).expect(200).expect('Content-Type', /image\/webp/);
+    });
+
     it('does not handle other methods', async () => {
         const url = thumbnailPath(entryNamed('gradient-c.jpeg'));
         await request(app).post(url).expect(404);

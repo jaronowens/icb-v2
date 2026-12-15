@@ -158,6 +158,33 @@ const getExistingMediaIDs = async (db, mediaIDs: number[]): Promise<Set<number>>
     return existing;
 }
 
+/**
+ * Removes `mediaIDs` from every collection, for deleting media (specs/17-media-deletion). The collections that held
+ * any of them get `updatedAt = now`, since their contents changed. Positions are left with gaps: ordering only needs
+ * ORDER BY position, and the next PUT renumbers them. Uses idx_collections_media_mediaID.
+ */
+const deleteCollectionLinksForMedia = async (db, mediaIDs: number[], now: number): Promise<void> => {
+    for (const ids of chunk(mediaIDs)) {
+        const list = ids.map(() => '?').join(', ');
+        await db.run(
+            `UPDATE Collections SET updatedAt = ?
+             WHERE id IN (SELECT collectionID FROM Collections_Media WHERE mediaID IN (${list}))`,
+            [now, ...ids]
+        );
+        await db.run(`DELETE FROM Collections_Media WHERE mediaID IN (${list})`, ids);
+    }
+}
+
+/* Clears every collection cover that is one of `mediaIDs`, setting `updatedAt = now` on those collections. */
+const clearCoversForMedia = async (db, mediaIDs: number[], now: number): Promise<void> => {
+    for (const ids of chunk(mediaIDs)) {
+        await db.run(
+            `UPDATE Collections SET coverMediaID = NULL, updatedAt = ? WHERE coverMediaID IN (${ids.map(() => '?').join(', ')})`,
+            [now, ...ids]
+        );
+    }
+}
+
 /* The position a user's next collection takes: one past the last, so it goes at the end of their list. */
 const getNextCollectionPosition = async (db, userID: number): Promise<number> => {
     const { next } = await db.get('SELECT COALESCE(MAX(position) + 1, 0) AS next FROM Collections WHERE userID = ?', [userID]);
@@ -200,6 +227,8 @@ export {
     replaceCollectionMedia,
     deleteCollectionMedia,
     getExistingMediaIDs,
+    deleteCollectionLinksForMedia,
+    clearCoversForMedia,
     getNextCollectionPosition,
     getCollectionNames,
     getCollectionIDsForUser,

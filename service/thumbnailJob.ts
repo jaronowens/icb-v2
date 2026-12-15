@@ -68,10 +68,13 @@ const createThumbnailJob = (db, thumbnails: ThumbnailService, { onPassEnd }: Thu
             try {
                 await thumbnails.ensure(hex, THUMBNAIL_SIZE, source, 'background');
             } catch (err) {
-                failed++;
-                // read and decode failures are left for the next pass; anything else is the cache folder
-                const kind = err instanceof ThumbnailError ? err.kind : 'write';
-                console.warn(`Could not make a thumbnail for ${source} (${kind}): ${err.message}`);
+                // 'removed': deleted during the pass (specs/17-media-deletion), so nothing to make and nothing failed
+                if (!(err instanceof ThumbnailError && err.kind === 'removed')) {
+                    failed++;
+                    // read and decode failures are left for the next pass; anything else is the cache folder
+                    const kind = err instanceof ThumbnailError ? err.kind : 'write';
+                    console.warn(`Could not make a thumbnail for ${source} (${kind}): ${err.message}`);
+                }
             }
             status.done++;
             if (status.done % PROGRESS_INTERVAL === 0 || status.done === status.total) {

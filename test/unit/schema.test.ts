@@ -24,16 +24,16 @@ describe('migrate', () => {
     beforeEach(async () => { db = await createTestDb(); });
     afterEach(async () => { await db.close(); });
 
-    it('takes an empty database to version 2, stamped with the application id', async () => {
-        assert.equal(CURRENT_VERSION, 2);
-        assert.equal((await db.get('PRAGMA user_version')).user_version, 2);
+    it('takes an empty database to version 3, stamped with the application id', async () => {
+        assert.equal(CURRENT_VERSION, 3);
+        assert.equal((await db.get('PRAGMA user_version')).user_version, 3);
         assert.equal((await db.get('PRAGMA application_id')).application_id, APPLICATION_ID);
     });
 
     it('creates every table with its columns', async () => {
         const tables = (await db.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")).map(row => row.name);
         assert.deepEqual(tables.sort(), [
-            'AppDocuments', 'AppMediaData', 'Collections', 'Collections_Media', 'Comparisons', 'HydrusMedia', 'HydrusTags',
+            'AppDocuments', 'AppMediaData', 'Collections', 'Collections_Media', 'Comparisons', 'DeletedMedia', 'HydrusMedia', 'HydrusTags',
             'Local', 'Media', 'Media_Tags',
             'RankExclusions', 'RankState', 'SavedSearches', 'Settings', 'TagAffinities', 'Tags', 'UserApps', 'UserMedia', 'Users',
         ]);
@@ -58,6 +58,7 @@ describe('migrate', () => {
             RankState: ['userID', 'modelVersion', 'stale'],
             HydrusMedia: ['mediaID', 'userID', 'tagServices', 'ratingService', 'rating', 'reactionService', 'reaction', 'syncedAt'],
             HydrusTags: ['mediaID', 'serviceKey', 'tag'],
+            DeletedMedia: ['imageHash', 'deletedAt', 'name', 'extension', 'tags'],
         };
         for (const [table, names] of Object.entries(expected)) {
             assert.deepEqual(await columns(db, table), names, table);
@@ -69,7 +70,7 @@ describe('migrate', () => {
         assert.deepEqual(indexes.sort(), [
             'idx_appmediadata_mediaID', 'idx_collections_media_mediaID', 'idx_collections_user_position',
             'idx_comparisons_left', 'idx_comparisons_pair', 'idx_comparisons_right', 'idx_comparisons_user',
-            'idx_local_directoryPath', 'idx_local_imageHash', 'idx_local_mediaID', 'idx_media_tags_tagID',
+            'idx_deletedmedia_deletedAt', 'idx_local_directoryPath', 'idx_local_imageHash', 'idx_local_mediaID', 'idx_media_tags_tagID',
             'idx_savedsearches_user_position', 'idx_tagaffinities_tag',
             'idx_usermedia_mediaID', 'idx_usermedia_user_chances', 'idx_usermedia_user_picks', 'idx_usermedia_user_rating',
             'idx_usermedia_user_reaction', 'idx_usermedia_user_views',
@@ -181,7 +182,7 @@ describe('migrate', () => {
             await migrateTo(old, 1);
             const [mediaID] = await insertTestMedia(old, 1);
             await old.run('INSERT INTO UserMedia (userID, mediaID, rating, createdAt, updatedAt) VALUES (1, ?, 3, 0, 0)', [mediaID]);
-            await migrate(old);
+            await migrateTo(old, 2);
             assert.equal((await old.get('PRAGMA user_version')).user_version, 2);
             assert.equal((await old.get('SELECT rating FROM UserMedia WHERE mediaID = ?', [mediaID])).rating, 3);
 
@@ -193,6 +194,28 @@ describe('migrate', () => {
             await assert.rejects(old.run(`INSERT INTO HydrusMedia (mediaID, syncedAt) VALUES (999, 0)`), /FOREIGN KEY/);
             await assert.rejects(old.run(`UPDATE HydrusMedia SET rating = 6`), /CHECK/);
             await assert.rejects(old.run(`UPDATE HydrusMedia SET reaction = 'meh'`), /CHECK/);
+        } finally {
+            await old.close();
+        }
+    });
+
+    it('migration 3 adds the blacklist and keeps existing data', async () => {
+        const old = await openEmpty();
+        try {
+            await migrateTo(old, 2);
+            const [mediaID] = await insertTestMedia(old, 1);
+            await old.run('INSERT INTO UserMedia (userID, mediaID, rating, createdAt, updatedAt) VALUES (1, ?, 4, 0, 0)', [mediaID]);
+            await old.run(`INSERT INTO HydrusMedia (mediaID, userID, syncedAt) VALUES (?, 1, 5)`, [mediaID]);
+            await migrate(old);
+            assert.equal((await old.get('PRAGMA user_version')).user_version, 3);
+            assert.equal((await old.get('SELECT rating FROM UserMedia WHERE mediaID = ?', [mediaID])).rating, 4);
+            assert.equal((await old.get('SELECT syncedAt FROM HydrusMedia WHERE mediaID = ?', [mediaID])).syncedAt, 5);
+
+            await old.run(`INSERT INTO DeletedMedia (imageHash, deletedAt) VALUES ('${'a'.repeat(64)}', 1)`);
+            assert.equal((await old.get('SELECT tags FROM DeletedMedia')).tags, '[]');
+            await assert.rejects(old.run(`INSERT INTO DeletedMedia (imageHash, deletedAt) VALUES ('${'a'.repeat(64)}', 2)`), /UNIQUE/);
+            await assert.rejects(old.run('INSERT INTO DeletedMedia (imageHash, deletedAt) VALUES (NULL, 2)'), /NOT NULL/);
+            assert.deepEqual(await old.all('PRAGMA foreign_key_check'), []);
         } finally {
             await old.close();
         }

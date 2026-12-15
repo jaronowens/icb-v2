@@ -25,8 +25,9 @@ const assertSourceTable = (sourceTable: string) => {
 }
 
 /**
- * Creates one Media row for each distinct image hash in the source table that doesn't have one yet.
- * The file with the lowest id for each hash becomes the Media row's representative (sourceID).
+ * Creates one Media row for each distinct image hash in the source table that doesn't have one yet and isn't on the
+ * blacklist (DeletedMedia, specs/17-media-deletion). The file with the lowest id for each hash becomes the Media row's
+ * representative (sourceID).
  */
 const populateMediaFromSource = async (sourceTable: string, db) => {
     assertSourceTable(sourceTable);
@@ -37,6 +38,7 @@ const populateMediaFromSource = async (sourceTable: string, db) => {
         SELECT ?, 1, imageHash, MIN(id)
         FROM ${sourceTable}
         WHERE imageHash NOT IN (SELECT imageHash FROM ${tableName})
+          AND imageHash NOT IN (SELECT imageHash FROM DeletedMedia)
         GROUP BY imageHash;
     `;
 
@@ -360,6 +362,40 @@ const getThumbnailSource = async (db, imageHash: string): Promise<{ source: stri
     `, [imageHash]);
 }
 
+/**
+ * What a deleted row's blacklist entry keeps, for each of `ids` that exists (specs/17-media-deletion): its hash, its
+ * tag names as TAGS_COLUMN's JSON array, and its representative file's name and extension (NULL with no file).
+ */
+const getDeletionSnapshots = async (db, ids: number[]): Promise<{ id: number, imageHash: string, tags: string, name: string | null, extension: string | null }[]> => {
+    const rows = [];
+    for (const idChunk of chunk(ids)) {
+        rows.push(...await db.all(`
+            SELECT Media.id AS id, Media.imageHash, ${TAGS_COLUMN}, Local.name, Local.extension
+            FROM ${tableName}
+            LEFT JOIN Local ON Local.id = Media.sourceID
+            WHERE Media.id IN (${idChunk.map(() => '?').join(', ')});
+        `, idChunk));
+    }
+    return rows;
+}
+
+/* Removes every tag link of `ids`. The tags themselves stay. */
+const deleteMediaTagsForMedia = async (db, ids: number[]): Promise<void> => {
+    for (const idChunk of chunk(ids)) {
+        await db.run(`DELETE FROM Media_Tags WHERE mediaID IN (${idChunk.map(() => '?').join(', ')})`, idChunk);
+    }
+}
+
+/**
+ * Deletes the Media rows themselves. Local.mediaID becomes NULL through ON DELETE SET NULL. Every other row that points
+ * at them must be gone first, or the foreign keys refuse: see purgeMediaRows in service/mediaDeletionService.ts.
+ */
+const deleteMediaRows = async (db, ids: number[]): Promise<void> => {
+    for (const idChunk of chunk(ids)) {
+        await db.run(`DELETE FROM ${tableName} WHERE id IN (${idChunk.map(() => '?').join(', ')})`, idChunk);
+    }
+}
+
 /* Stores perceptual hashes. Doesn't open its own transaction: the caller runs it inside one. */
 const setPerceptualHashes = async (db, results: { id: number, value: string }[]) => {
     if (results.length === 0) {
@@ -393,4 +429,7 @@ export {
     mediaExists,
     insertMedia,
     mountMedia,
+    getDeletionSnapshots,
+    deleteMediaTagsForMedia,
+    deleteMediaRows,
 };

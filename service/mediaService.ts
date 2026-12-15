@@ -18,6 +18,7 @@ import { Directory } from "./startupService";
 import { previewURL } from "./thumbnailSettings";
 import { getUserMedia } from "./userMediaService";
 import { getAppMediaDataForApps } from "../repository/apps";
+import { isBlacklisted } from "../repository/deletedMedia";
 import { CurrentUser } from "../entity/user";
 import { ensureFresh } from "./rankService";
 import { getRankScores } from "../repository/rank";
@@ -222,15 +223,29 @@ const samePath = (a: string, b: string): boolean => {
         : resolvedA === resolvedB;
 }
 
+/* What addLocalFile returns: the file's Media row, or a marker that its hash is on the blacklist. */
+type AddLocalFileResult = { id: number, created: boolean, blacklisted?: false } | { blacklisted: true, imageHash: string };
+
+/* A file already in Local: its Media row, or the blacklist marker if it has none because its hash was deleted. */
+const registeredResult = async (db, file: { mediaID: number | null, imageHash: string }): Promise<AddLocalFileResult> => {
+    if (file.mediaID === null && await isBlacklisted(db, file.imageHash)) {
+        return { blacklisted: true, imageHash: file.imageHash };
+    }
+    return { id: file.mediaID, created: false };
+}
+
 /**
  * Registers a file that sits directly inside one of the mounted directories, without waiting for the next startup sync.
  * Builds the Local row the same way startup sync does, so the next sync sees it as an unchanged file.
  *
  * Returns the Media id the file belongs to, and whether that Media row was created (a new image)
  * or already existed (a duplicate of a known image, or a file that was already registered).
+ * A file whose hash is on the blacklist (specs/17-media-deletion) is still added to Local, so startup sync sees it as
+ * known, but gets no Media row: that returns `{ blacklisted: true, imageHash }` instead, and so does registering it
+ * again. The caller answers 409 after the transaction commits, so the Local row is kept.
  * Throws a 400 if the path or file isn't valid.
  */
-const addLocalFile = async (db, directories: Directory[], filepath: unknown): Promise<{ id: number, created: boolean }> => {
+const addLocalFile = async (db, directories: Directory[], filepath: unknown): Promise<AddLocalFileResult> => {
     if (typeof filepath !== 'string' || filepath.trim() === '') {
         throw createError(400, 'filepath is required');
     }
@@ -263,7 +278,7 @@ const addLocalFile = async (db, directories: Directory[], filepath: unknown): Pr
     // skip the checks and hashing for a file that's already registered (checked again inside the lock)
     const registered = await getLocalNodeBySource(db, node.source);
     if (registered) {
-        return { id: registered.mediaID, created: false };
+        return registeredResult(db, registered);
     }
     // the same check startup sync makes, so a file sync would skip is never added (specs/cleanup)
     const check = await inspectFile(node.source, node.extension);
@@ -285,11 +300,14 @@ const addLocalFile = async (db, directories: Directory[], filepath: unknown): Pr
         // checked inside the lock, so two requests for the same file can't both insert it
         const existingFile = await getLocalNodeBySource(db, node.source);
         if (existingFile) {
-            return { id: existingFile.mediaID, created: false };
+            return registeredResult(db, existingFile);
         }
 
         await insertLocalNodes(db, [node]);
         const { id: localID } = await getLocalNodeBySource(db, node.source);
+        if (await isBlacklisted(db, node.imageHash)) {
+            return { blacklisted: true as const, imageHash: node.imageHash };
+        }
 
         const existingMedia = await getMediaByHash(db, node.imageHash);
         if (existingMedia) {
@@ -315,4 +333,4 @@ const updateMediaTags = async (db, id: number, rawTags: unknown): Promise<MediaD
     return getMediaDetail(db, null, id);
 }
 
-export { searchMediaNodes, getMediaNodesByIds, getNodesWithIncludes, getMediaDetail, getUnmountedMediaNodes, addLocalFile, updateMediaTags };
+export { AddLocalFileResult, searchMediaNodes, getMediaNodesByIds, getNodesWithIncludes, getMediaDetail, getUnmountedMediaNodes, addLocalFile, updateMediaTags };

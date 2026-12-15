@@ -12,7 +12,8 @@ const THUMBNAIL_PATH: RegExp = /^\/([0-9a-f]{2})\/([0-9a-f]{64})-([1-9]\d*)\.web
  * Makes a thumbnail that express.static didn't find (see createApp in app.ts), then serves it.
  * Mounted outside requireDatabase so a cache hit never waits on the database; this answers 503 itself until it's ready.
  * Unknown or malformed paths, unmounted media and other file types are a 404. A source that can't be decoded redirects
- * to the original; one that can't be read is a 404, and nothing is written for either.
+ * to the original; one that can't be read is a 404, and nothing is written for either. So is a deleted item's, though
+ * the lookup normally finds no row for it already.
  */
 const thumbnailFallback = async (req: Request, res: Response, next: NextFunction) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -47,6 +48,7 @@ const thumbnailFallback = async (req: Request, res: Response, next: NextFunction
             if (err.kind === 'decode') {
                 return res.set('Cache-Control', 'no-cache').redirect(302, absoluteURL(row.imageURL));
             }
+            // 'read', or 'removed': the media was deleted after the lookup above (specs/17-media-deletion)
             throw createError(404, `Not found: ${req.method} ${req.path}`);
         }
         throw err;

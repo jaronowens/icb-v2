@@ -25,7 +25,7 @@ const listFiles = async (dir: string): Promise<string[]> => {
     }
 };
 
-const rejectsWithKind = async (promise: Promise<unknown>, kind: 'read' | 'decode') => {
+const rejectsWithKind = async (promise: Promise<unknown>, kind: 'read' | 'decode' | 'removed') => {
     await assert.rejects(promise, err => {
         assert.ok(err instanceof ThumbnailError, `expected a ThumbnailError, got ${err}`);
         assert.equal(err.kind, kind);
@@ -183,6 +183,78 @@ describe('thumbnail service', () => {
         await assert.rejects(thumbnails.ensure(randomHex().toUpperCase(), THUMBNAIL_SIZE, source, 'request'), /Invalid thumbnail request/);
         await assert.rejects(thumbnails.ensure('../etc', THUMBNAIL_SIZE, source, 'request'), /Invalid thumbnail request/);
         assert.deepEqual(await listFiles(dir), []);
+    });
+
+    describe('removing a deleted item\'s thumbnails', () => {
+        it('deletes the thumbnail, and a missing one is fine', async () => {
+            const thumbnails = createThumbnailService({ dir });
+            const hex = randomHex();
+            const file = await thumbnails.ensure(hex, THUMBNAIL_SIZE, await makeImage(200, 100), 'request');
+            await thumbnails.remove(hex);
+            assert.deepEqual(await listFiles(dir), []);
+            await thumbnails.remove(hex);
+            await thumbnails.remove(randomHex());
+            await assert.rejects(fs.stat(file), { code: 'ENOENT' });
+        });
+
+        it('refuses the hash with kind removed until allow, without touching other hashes', async () => {
+            const thumbnails = createThumbnailService({ dir });
+            const source = await makeImage(200, 100);
+            const hex = randomHex();
+            await thumbnails.remove(hex);
+            await rejectsWithKind(thumbnails.ensure(hex, THUMBNAIL_SIZE, source, 'request'), 'removed');
+            await thumbnails.ensure(randomHex(), THUMBNAIL_SIZE, source, 'request');
+            thumbnails.allow(hex);
+            assert.equal(await thumbnails.ensure(hex, THUMBNAIL_SIZE, source, 'request'), thumbnails.pathFor(hex, THUMBNAIL_SIZE));
+        });
+
+        it('waits for a thumbnail being made, so none is left behind', async () => {
+            let renameStarted: () => void;
+            const started = new Promise<void>(resolve => { renameStarted = resolve; });
+            let release: () => void;
+            const released = new Promise<void>(resolve => { release = resolve; });
+            const thumbnails = createThumbnailService({
+                dir,
+                rename: async (from, to) => {
+                    renameStarted();
+                    await released;
+                    await fs.rename(from, to);
+                },
+            });
+            const hex = randomHex();
+            const making = thumbnails.ensure(hex, THUMBNAIL_SIZE, await makeImage(200, 100), 'background');
+            await started;
+
+            let removeDone = false;
+            const removing = thumbnails.remove(hex).then(() => { removeDone = true; });
+            await new Promise(resolve => setTimeout(resolve, 20));
+            assert.equal(removeDone, false, 'remove waits for the thumbnail being made');
+            release();
+            await making;
+            await removing;
+            assert.deepEqual(await listFiles(dir), [], 'no thumbnail and no temp file is left');
+        });
+
+        it('skips a queued thumbnail of a removed hash without decoding it', async () => {
+            // one slot, held by the first thumbnail, so the second waits in the queue
+            let release: () => void;
+            const released = new Promise<void>(resolve => { release = resolve; });
+            const thumbnails = createThumbnailService({
+                dir, concurrency: 1,
+                rename: async (from, to) => { await released; await fs.rename(from, to); },
+            });
+            const source = await makeImage(200, 100);
+            const first = thumbnails.ensure(randomHex(), THUMBNAIL_SIZE, source, 'background');
+            const hex = randomHex();
+            const queued = thumbnails.ensure(hex, THUMBNAIL_SIZE, source, 'background');
+            const removing = thumbnails.remove(hex);
+            release();
+            await first;
+            await rejectsWithKind(queued, 'removed');
+            await removing;
+            assert.equal(thumbnails.stats.generated, 1);
+            assert.equal((await listFiles(dir)).length, 1);
+        });
     });
 
     describe('losing a rename race', () => {

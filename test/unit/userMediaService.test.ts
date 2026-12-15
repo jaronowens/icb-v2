@@ -291,7 +291,7 @@ describe('userMediaService', () => {
                 await db.run("INSERT INTO SavedSearches (userID, name, query, position, createdAt, updatedAt) VALUES (?, 'x', '{}', 0, 0, 0)", [user.id]);
             }
         };
-        /* Wrapped like the future DELETE /media: the cleanup functions run inside the caller's transaction. */
+        /* Wrapped like DELETE /media (purgeMediaRows): the cleanup functions run inside the caller's transaction. */
         const inTransaction = <T>(fn: () => Promise<T>) => withTransaction(db, fn);
 
         it('deleteUserDataForMedia removes every user\'s core and app data for that media only', async () => {

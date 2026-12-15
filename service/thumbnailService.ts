@@ -10,10 +10,15 @@ sharp.cache(false);
 
 type ThumbnailPriority = Priority;
 
-/* Why a thumbnail couldn't be made: the source couldn't be read (missing file, disconnected drive), or sharp couldn't decode it. */
+/*
+ * Why a thumbnail couldn't be made: the source couldn't be read (missing file, disconnected drive), sharp couldn't decode
+ * it, or its media was deleted (see remove).
+ */
+type ThumbnailErrorKind = 'read' | 'decode' | 'removed';
+
 class ThumbnailError extends Error {
-    kind: 'read' | 'decode';
-    constructor(kind: 'read' | 'decode', message: string, options?: { cause?: unknown }) {
+    kind: ThumbnailErrorKind;
+    constructor(kind: ThumbnailErrorKind, message: string, options?: { cause?: unknown }) {
         super(message, options);
         this.name = 'ThumbnailError';
         this.kind = kind;
@@ -31,6 +36,13 @@ type ThumbnailService = {
      * the cache) pass through as they are.
      */
     ensure(hex: string, size: number, source: string, priority: ThumbnailPriority): Promise<string>;
+    /**
+     * For deleted media (specs/17-media-deletion): refuses `hex` from now on (ensure rejects with kind 'removed'), waits
+     * for any thumbnail of it being made, then deletes its thumbnail for every size. A missing file is fine.
+     */
+    remove(hex: string): Promise<void>;
+    /* Lets ensure make thumbnails for `hex` again, after its media is restored. */
+    allow(hex: string): void;
     /* `generated` counts thumbnails this service wrote itself (its own rename succeeded). For tests. */
     stats: { generated: number };
 };
@@ -95,12 +107,23 @@ const createThumbnailService = ({ dir, concurrency = concurrencyFromEnv(), renam
     /* One promise per thumbnail being made, keyed by `<hex>-<size>`. Removed when it settles, so failures aren't cached. */
     const inFlight = new Map<string, Promise<string>>();
     const stats = { generated: 0 };
+    /*
+     * Hashes whose media was deleted. The thumbnail job reads its whole list at the start of a pass, so without this a
+     * delete during a long pass could leave a thumbnail behind. Kept in memory only: after a restart the job's list and
+     * the /thumbnails fallback both come from the database, which no longer has the row.
+     */
+    const removed = new Set<string>();
+    const removedError = (hex: string) => new ThumbnailError('removed', `Media with hash ${hex} was deleted`);
 
     const pathFor = (hex: string, size: number): string => path.join(root, thumbnailRelativePath(hex, size));
 
     /* Reads the source, makes the thumbnail into a temp file next to the final one, and renames it into place. */
     const generate = async (hex: string, size: number, source: string): Promise<string> => {
         const final = pathFor(hex, size);
+        // deleted while this waited for a slot: remove() is waiting for this promise, so don't make work for it
+        if (removed.has(hex)) {
+            throw removedError(hex);
+        }
         // another request, or the job, may have finished it while this one waited for a slot
         if (await fileExists(final)) {
             return final;
@@ -158,6 +181,9 @@ const createThumbnailService = ({ dir, concurrency = concurrencyFromEnv(), renam
         if (!THUMBNAIL_SIZES.includes(size) || !HEX_PATTERN.test(hex)) {
             return Promise.reject(new Error(`Invalid thumbnail request: ${hex}-${size}`));
         }
+        if (removed.has(hex)) {
+            return Promise.reject(removedError(hex));
+        }
         const key = `${hex}-${size}`;
         const existing = inFlight.get(key);
         if (existing) {
@@ -171,10 +197,24 @@ const createThumbnailService = ({ dir, concurrency = concurrencyFromEnv(), renam
         return promise;
     };
 
-    return { dir: root, pathFor, ensure, stats };
+    const remove = async (hex: string): Promise<void> => {
+        if (!HEX_PATTERN.test(hex)) {
+            throw new Error(`Invalid thumbnail hash: ${hex}`);
+        }
+        removed.add(hex);
+        // a thumbnail already being made is written after this returns otherwise; its failure doesn't matter here
+        await Promise.all(THUMBNAIL_SIZES.map(size => inFlight.get(`${hex}-${size}`)?.catch(() => {})));
+        await Promise.all(THUMBNAIL_SIZES.map(size => fs.rm(pathFor(hex, size), { force: true })));
+    };
+
+    const allow = (hex: string): void => {
+        removed.delete(hex);
+    };
+
+    return { dir: root, pathFor, ensure, remove, allow, stats };
 }
 
 export {
     createThumbnailService, thumbnailDimensions, orientedSize, concurrencyFromEnv,
-    ThumbnailError, ThumbnailService, ThumbnailPriority,
+    ThumbnailError, ThumbnailErrorKind, ThumbnailService, ThumbnailPriority,
 };
