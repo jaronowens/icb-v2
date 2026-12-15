@@ -1,4 +1,4 @@
-/* The file types ICB serves, shared by sync, POST /media and the GET /media extension filter. */
+/* The file types mimi-api serves, shared by sync, POST /media and the GET /media extension filter. */
 
 const supportedFileTypes: string[] = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'mp4', 'webm'];
 
