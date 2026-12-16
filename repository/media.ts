@@ -1,6 +1,7 @@
 import { TagTerm, MediaSearch, MediaSort, RangeItem } from '../entity/mediaSearch';
 import { chunk } from '../util/chunk';
 import { rankScoreSQL, rankScoreParams } from './rank';
+import { HYDRUS_FILE_COLUMNS } from './hydrusFiles';
 
 const tableName: string = 'Media';
 
@@ -209,7 +210,7 @@ const getMedia = async (db, search: MediaSearch = {}, userID?: number, withUserC
     }
 
     return db.all(`
-        SELECT Media.id AS id, Media.imageHash, ${TAGS_COLUMN},
+        SELECT Media.id AS id, Media.imageHash, ${TAGS_COLUMN}, Media.isMounted,
                Local.name, Local.extension, Local.isVideo, Local.imageURL, Local.source,
                Local.width, Local.height${userColumns}${rankColumn}
         FROM ${tableName}
@@ -237,14 +238,18 @@ const synchronizeMedia = async (db, reset: boolean = true) => {
     const result = await db.run(query);
     console.log(`Media table synchronized, ${result.changes} media nodes mounted.`);
 }
-/* One Media row with its representative Local file's fields, or undefined. The Local fields are NULL if it has no source. */
+/*
+ * One Media row with its representative Local file's fields and its HydrusFiles fields (see service/fileSource.ts), or
+ * undefined. The Local fields are NULL if it has no source, the Hydrus ones if it has no HydrusFiles row.
+ */
 const getMediaById = async (db, id: number) => {
     return db.get(`
         SELECT Media.id AS id, Media.imageHash, ${TAGS_COLUMN}, Media.isMounted,
                Local.name, Local.extension, Local.isVideo, Local.imageURL, Local.source,
-               Local.width, Local.height
+               Local.width, Local.height, ${HYDRUS_FILE_COLUMNS}
         FROM ${tableName}
         LEFT JOIN Local ON Local.id = Media.sourceID
+        LEFT JOIN HydrusFiles hf ON hf.mediaID = Media.id
         WHERE Media.id = ?;
     `, [id]);
 }
@@ -259,9 +264,10 @@ const getMediaRowsByIds = async (db, ids: number[]) => {
         rows.push(...await db.all(`
             SELECT Media.id AS id, Media.imageHash, ${TAGS_COLUMN}, Media.isMounted,
                    Local.name, Local.extension, Local.isVideo, Local.imageURL, Local.source,
-                   Local.width, Local.height
+                   Local.width, Local.height, ${HYDRUS_FILE_COLUMNS}
             FROM ${tableName}
             LEFT JOIN Local ON Local.id = Media.sourceID
+            LEFT JOIN HydrusFiles hf ON hf.mediaID = Media.id
             WHERE Media.id IN (${idChunk.map(() => '?').join(', ')});
         `, idChunk));
     }
@@ -272,22 +278,31 @@ const getMediaRowsByIds = async (db, ids: number[]) => {
  * Just the fields previewURL needs, for each of `ids` that exists. Skips the tags subquery, which makes this the cheaper
  * way to pick covers and thumbnails for many collections at once.
  */
-const getMediaPreviewRowsByIds = async (db, ids: number[]): Promise<{ id: number, imageHash: string, isMounted: number, extension: string | null, imageURL: string | null }[]> => {
+const getMediaPreviewRowsByIds = async (db, ids: number[]): Promise<{ id: number, imageHash: string, isMounted: number, extension: string | null, imageURL: string | null, hfExtension: string | null, hfInHydrus: number | null }[]> => {
     const rows = [];
     for (const idChunk of chunk(ids)) {
         rows.push(...await db.all(`
-            SELECT Media.id AS id, Media.imageHash, Media.isMounted, Local.extension, Local.imageURL
+            SELECT Media.id AS id, Media.imageHash, Media.isMounted, Local.extension, Local.imageURL,
+                   hf.extension AS hfExtension, hf.inHydrus AS hfInHydrus
             FROM ${tableName}
             LEFT JOIN Local ON Local.id = Media.sourceID
+            LEFT JOIN HydrusFiles hf ON hf.mediaID = Media.id
             WHERE Media.id IN (${idChunk.map(() => '?').join(', ')});
         `, idChunk));
     }
     return rows;
 }
 
-/* Every unmounted Media row, with only the fields the Media row itself has. */
+/*
+ * Every unmounted Media row, with only the fields the Media row itself has. Rows Hydrus had when last read are left out,
+ * with or without a connection, so the list stays about files that are actually lost (specs/18-hydrus-loaned-media).
+ */
 const getUnmountedMedia = async (db) => {
-    return db.all(`SELECT Media.id AS id, Media.imageHash, ${TAGS_COLUMN} FROM ${tableName} WHERE Media.isMounted = 0 ORDER BY Media.id`);
+    return db.all(`
+        SELECT Media.id AS id, Media.imageHash, Media.isMounted, ${TAGS_COLUMN} FROM ${tableName}
+        WHERE Media.isMounted = 0
+          AND NOT EXISTS (SELECT 1 FROM HydrusFiles WHERE HydrusFiles.mediaID = Media.id AND HydrusFiles.inHydrus = 1)
+        ORDER BY Media.id`);
 }
 
 const mediaExists = async (db, id: number): Promise<boolean> => {
@@ -296,6 +311,31 @@ const mediaExists = async (db, id: number): Promise<boolean> => {
 
 const getMediaByHash = async (db, imageHash: string) => {
     return db.get(`SELECT id, isMounted FROM ${tableName} WHERE imageHash = ?`, [imageHash]);
+}
+
+/* Each of `hashes` that has a Media row, with that row's id and whether it's mounted. */
+const getMediaByHashes = async (db, hashes: string[]): Promise<Map<string, { id: number, isMounted: boolean }>> => {
+    const result = new Map<string, { id: number, isMounted: boolean }>();
+    for (const hashChunk of chunk([...new Set(hashes)])) {
+        const rows = await db.all(
+            `SELECT id, imageHash, isMounted FROM ${tableName} WHERE imageHash IN (${hashChunk.map(() => '?').join(', ')})`,
+            hashChunk
+        );
+        rows.forEach(row => result.set(row.imageHash, { id: row.id, isMounted: !!row.isMounted }));
+    }
+    return result;
+}
+
+/*
+ * Creates a loaned Media row (specs/18-hydrus-loaned-media): found in Hydrus, with no local file, so unmounted and with
+ * no source. Its file facts go in HydrusFiles. Returns its id.
+ */
+const insertHydrusMedia = async (db, imageHash: string): Promise<number> => {
+    const result = await db.run(
+        `INSERT INTO ${tableName} (type, isMounted, imageHash, sourceID) VALUES ('Hydrus', 0, ?, NULL)`,
+        [imageHash]
+    );
+    return result.lastID;
 }
 
 /* Creates a mounted Media row for a Local file, with the same column values populateMediaFromSource uses. Returns its id. */
@@ -352,31 +392,53 @@ const getMediaNeedingThumbnail = async (db, types: string[], unhashable: string)
     `, [...types, unhashable]);
 }
 
-/* The representative file of a mounted Media row, for the /thumbnails fallback. Undefined if there's no such row. */
-const getThumbnailSource = async (db, imageHash: string): Promise<{ source: string, extension: string, imageURL: string } | undefined> => {
+/*
+ * Where the /thumbnails fallback can get a Media row's image: its representative local file if it's mounted, and its
+ * HydrusFiles row (specs/18-hydrus-loaned-media). The caller applies the file-source rule. Undefined if there's no row.
+ */
+const getThumbnailSource = async (db, imageHash: string): Promise<{
+    isMounted: number, source: string | null, extension: string | null, imageURL: string | null,
+    hfExtension: string | null, hfInHydrus: number | null,
+} | undefined> => {
     return db.get(`
-        SELECT Local.source, Local.extension, Local.imageURL
+        SELECT Media.isMounted, Local.source, Local.extension, Local.imageURL,
+               hf.extension AS hfExtension, hf.inHydrus AS hfInHydrus
         FROM ${tableName}
-        JOIN Local ON Local.id = Media.sourceID
-        WHERE Media.imageHash = ? AND Media.isMounted = 1;
+        LEFT JOIN Local ON Local.id = Media.sourceID
+        LEFT JOIN HydrusFiles hf ON hf.mediaID = Media.id
+        WHERE Media.imageHash = ?;
     `, [imageHash]);
 }
 
 /**
  * What a deleted row's blacklist entry keeps, for each of `ids` that exists (specs/17-media-deletion): its hash, its
- * tag names as TAGS_COLUMN's JSON array, and its representative file's name and extension (NULL with no file).
+ * tag names as TAGS_COLUMN's JSON array, and its representative file's name and extension. A row with no local file
+ * takes them from HydrusFiles, as <hash>.<extension> (specs/18-hydrus-loaned-media), and NULL with neither.
  */
 const getDeletionSnapshots = async (db, ids: number[]): Promise<{ id: number, imageHash: string, tags: string, name: string | null, extension: string | null }[]> => {
     const rows = [];
     for (const idChunk of chunk(ids)) {
         rows.push(...await db.all(`
-            SELECT Media.id AS id, Media.imageHash, ${TAGS_COLUMN}, Local.name, Local.extension
+            SELECT Media.id AS id, Media.imageHash, ${TAGS_COLUMN},
+                   COALESCE(Local.name, Media.imageHash || '.' || hf.extension) AS name,
+                   COALESCE(Local.extension, hf.extension) AS extension
             FROM ${tableName}
             LEFT JOIN Local ON Local.id = Media.sourceID
+            LEFT JOIN HydrusFiles hf ON hf.mediaID = Media.id
             WHERE Media.id IN (${idChunk.map(() => '?').join(', ')});
         `, idChunk));
     }
     return rows;
+}
+
+/* The ones of `ids` whose Media row is mounted (has a local file). */
+const getMountedMediaIDs = async (db, ids: number[]): Promise<Set<number>> => {
+    const result = new Set<number>();
+    for (const idChunk of chunk(ids)) {
+        const rows = await db.all(`SELECT id FROM ${tableName} WHERE isMounted = 1 AND id IN (${idChunk.map(() => '?').join(', ')})`, idChunk);
+        rows.forEach(row => result.add(row.id));
+    }
+    return result;
 }
 
 /* Removes every tag link of `ids`. The tags themselves stay. */
@@ -426,10 +488,13 @@ export {
     getMediaPreviewRowsByIds,
     getUnmountedMedia,
     getMediaByHash,
+    getMediaByHashes,
     mediaExists,
     insertMedia,
+    insertHydrusMedia,
     mountMedia,
     getDeletionSnapshots,
+    getMountedMediaIDs,
     deleteMediaTagsForMedia,
     deleteMediaRows,
 };

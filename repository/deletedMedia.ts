@@ -1,3 +1,5 @@
+import { chunk } from '../util/chunk';
+
 /*
  * The blacklist of deleted media (specs/17-media-deletion). Hashes are lowercase hex sha256, as Media.imageHash: callers
  * lowercase what they're given before calling these. tags is JSON array text; the service parses it.
@@ -50,4 +52,17 @@ const isBlacklisted = async (db, imageHash: string): Promise<boolean> => {
     return !!(await db.get('SELECT 1 FROM DeletedMedia WHERE imageHash = ?', [imageHash]));
 }
 
-export { DeletedMediaRow, insertDeletedMedia, listDeletedMedia, getDeletedMedia, deleteDeletedMedia, isBlacklisted };
+/* The ones of `hashes` that are on the blacklist. Compares exactly, so pass them lowercased. */
+const getBlacklistedHashes = async (db, hashes: string[]): Promise<Set<string>> => {
+    const result = new Set<string>();
+    for (const hashChunk of chunk([...new Set(hashes)])) {
+        const rows = await db.all(
+            `SELECT imageHash FROM DeletedMedia WHERE imageHash IN (${hashChunk.map(() => '?').join(', ')})`,
+            hashChunk
+        );
+        rows.forEach(row => result.add(row.imageHash));
+    }
+    return result;
+}
+
+export { getBlacklistedHashes, DeletedMediaRow, insertDeletedMedia, listDeletedMedia, getDeletedMedia, deleteDeletedMedia, isBlacklisted };

@@ -9,7 +9,8 @@ import {
     HydrusConnection, HydrusRecord, Reaction, getHydrusRecords, writeHydrusRecord, getMediaForSync, getTagNamesByMedia,
 } from '../repository/hydrus';
 import { getUserMediaRows } from '../repository/userMedia';
-import { HydrusClient, HydrusFileMetadata, SERVICE_TYPES, TagActions } from './hydrusClient';
+import { HydrusClient, HydrusFileMetadata, HydrusService, SERVICE_TYPES, TagActions, isInLocalDomain, fileFacts } from './hydrusClient';
+import { refreshHydrusFiles } from '../repository/hydrusFiles';
 import { planItem, mimiForm, ratingFromHydrus, reactionFromHydrus, reactionToHydrus, FieldInput, Plan } from './hydrusPlanner';
 import { setMediaTagsInTransaction } from './tagService';
 import { writeUserMediaInTransaction } from './userMediaService';
@@ -73,8 +74,7 @@ type Context = {
 };
 
 /* Whether Hydrus has this file in a local file domain (not only in the trash, and not deleted). */
-const isLinked = (meta: HydrusFileMetadata | undefined, localFileDomains: Set<string>): boolean =>
-    !!meta && meta.known && meta.currentFileServices.some(key => localFileDomains.has(key));
+const isLinked = isInLocalDomain;
 
 /* Normalized display tags that aren't storage tags, across the synced services. */
 const countDisplayOnly = (meta: HydrusFileMetadata, services: string[]): number => {
@@ -87,13 +87,23 @@ const countDisplayOnly = (meta: HydrusFileMetadata, services: string[]): number 
 const recordableTags = (meta: HydrusFileMetadata, services: string[]): Map<string, string[]> =>
     new Map(services.map(key => [key, (meta.storageTags.get(key) ?? []).filter(tag => mimiForm(tag) !== null)]));
 
-/* One batch: plans every item and, unless it's a dry run, applies the plans on both sides. Adds to `report` only once the batch is done. */
-const runBatch = async (ctx: Context, batch: { id: number, imageHash: string }[], report: SyncReport): Promise<void> => {
+type BatchResult = { totals: SyncTotals, items: SyncItem[], skippedTags: SyncReport['skippedTags'], displayOnly: number };
+
+/*
+ * One batch, given its metadata: plans every item and, unless it's a dry run, applies the plans on both sides. Runs inside
+ * the caller's transaction (or none, for a dry run) and never opens its own. Also refreshes the HydrusFiles rows the
+ * batch's media already have (specs/18-hydrus-loaned-media).
+ * With `pullOnly`, a plan that would write anything to Hydrus throws instead, which rolls the caller's transaction back.
+ * Search uses it for rows it has just made, which have nothing in Mimi to send.
+ */
+const syncBatchInTransaction = async (
+    ctx: Context, batch: { id: number, imageHash: string }[], metadata: Map<string, HydrusFileMetadata>,
+    { pullOnly = false }: { pullOnly?: boolean } = {},
+): Promise<BatchResult> => {
     const { db, client, connection } = ctx;
     const services = connection.tagServices;
-    const metadata = new Map((await client.getMetadata(batch.map(row => row.imageHash))).map(meta => [meta.hash, meta]));
 
-    const work = async () => {
+    const work = async (): Promise<BatchResult> => {
         const totals = emptyTotals();
         const items: SyncItem[] = [];
         const skippedTags: SyncReport['skippedTags'] = [];
@@ -203,7 +213,20 @@ const runBatch = async (ctx: Context, batch: { id: number, imageHash: string }[]
             planned.push({ row, plan, record, item, ratingValid, reactionValid });
         }
 
+        if (pullOnly) {
+            const pushes = planned.filter(({ plan }) => Object.keys(plan.hydrusActions).length > 0 || plan.rating?.hydrus || plan.reaction?.hydrus);
+            if (pushes.length > 0) {
+                throw new Error(`A pull-only sync would write to Hydrus for media ${pushes.map(({ row }) => row.id).join(', ')}`);
+            }
+        }
+
         if (!ctx.dryRun) {
+            const seenAt = Date.now();
+            await refreshHydrusFiles(db, batch.map(row => {
+                const meta = metadata.get(row.imageHash);
+                return { mediaID: row.id, facts: fileFacts(meta), inHydrus: isLinked(meta, ctx.localFileDomains), seenAt };
+            }));
+
             // Hydrus first: if it fails, the transaction rolls back and nothing in Mimi or the record changes
             const ratingGroups = new Map<string, { service: string, value: number | boolean | null, hashes: string[] }>();
             const group = (service: string, value: number | boolean | null, hash: string) => {
@@ -264,8 +287,14 @@ const runBatch = async (ctx: Context, batch: { id: number, imageHash: string }[]
         }
         return { totals, items, skippedTags, displayOnly };
     };
+    return work();
+}
 
-    const result = ctx.dryRun ? await work() : await withTransaction(db, work);
+/* One batch: reads its metadata, then syncs it in one transaction (none for a dry run). Adds to `report` only once the batch is done. */
+const runBatch = async (ctx: Context, batch: { id: number, imageHash: string }[], report: SyncReport): Promise<void> => {
+    const metadata = new Map((await ctx.client.getMetadata(batch.map(row => row.imageHash))).map(meta => [meta.hash, meta]));
+    const work = () => syncBatchInTransaction(ctx, batch, metadata);
+    const result = ctx.dryRun ? await work() : await withTransaction(ctx.db, work);
     for (const [key, value] of Object.entries(result.totals)) {
         report.totals[key] += value;
     }
@@ -274,15 +303,11 @@ const runBatch = async (ctx: Context, batch: { id: number, imageHash: string }[]
     report.displayOnlyTags += result.displayOnly;
 }
 
-/**
- * Syncs every Media row, or the rows in `mediaIDs`, filling in `report` as batches finish. Throws on the first Hydrus
- * error, leaving the batches before it done.
+/*
+ * Checks that the connection's services still exist in Hydrus, given its service list. Returns the keys of Hydrus's
+ * local file domains.
  */
-const runSync = async (
-    db, client: HydrusClient, connection: HydrusConnection, { dryRun, mediaIDs }: SyncOptions, report: SyncReport,
-    onProgress: (done: number, total: number) => void = () => {},
-): Promise<void> => {
-    const services = await client.getServices();
+const checkServices = (connection: HydrusConnection, services: HydrusService[]): Set<string> => {
     const byKey = new Map(services.map(service => [service.key, service]));
     for (const key of connection.tagServices) {
         if (byKey.get(key)?.type !== SERVICE_TYPES.localTagDomain) {
@@ -294,7 +319,18 @@ const runSync = async (
             throw new Error(`Rating service ${key} no longer exists in Hydrus: update the connection`);
         }
     }
-    const localFileDomains = new Set(services.filter(service => service.type === SERVICE_TYPES.localFileDomain).map(service => service.key));
+    return new Set(services.filter(service => service.type === SERVICE_TYPES.localFileDomain).map(service => service.key));
+}
+
+/**
+ * Syncs every Media row, or the rows in `mediaIDs`, filling in `report` as batches finish. Throws on the first Hydrus
+ * error, leaving the batches before it done.
+ */
+const runSync = async (
+    db, client: HydrusClient, connection: HydrusConnection, { dryRun, mediaIDs }: SyncOptions, report: SyncReport,
+    onProgress: (done: number, total: number) => void = () => {},
+): Promise<void> => {
+    const localFileDomains = checkServices(connection, await client.getServices());
     const ctx: Context = { db, client, connection, localFileDomains, dryRun };
 
     const media = await getMediaForSync(db, mediaIDs);
@@ -306,4 +342,17 @@ const runSync = async (
     }
 }
 
-export { runSync, newReport, SyncReport, SyncOptions, SyncTotals, SyncItem, BATCH_SIZE };
+/**
+ * A first sync of Media rows a Hydrus search has just made (specs/18-hydrus-loaned-media, "Search"), inside the caller's
+ * transaction, with metadata the caller already read. Pull-only: it throws rather than write to Hydrus. Returns what a
+ * sync report would have recorded for them.
+ */
+const syncNewRowsInTransaction = async (
+    db, client: HydrusClient, connection: HydrusConnection, localFileDomains: Set<string>,
+    rows: { id: number, imageHash: string }[], metadata: Map<string, HydrusFileMetadata>,
+): Promise<BatchResult> => {
+    const ctx: Context = { db, client, connection, localFileDomains, dryRun: false };
+    return syncBatchInTransaction(ctx, rows, metadata, { pullOnly: true });
+}
+
+export { syncNewRowsInTransaction, checkServices, runSync, newReport, SyncReport, SyncOptions, SyncTotals, SyncItem, BATCH_SIZE };

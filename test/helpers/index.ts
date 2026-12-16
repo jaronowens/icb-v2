@@ -158,6 +158,24 @@ const insertMountedTestMedia = async (db, count: number, { isVideo = false } = {
 }
 
 /* Inserts a user straight into the database, with no PIN, and returns it as the authenticate middleware would. */
+/*
+ * Inserts `count` loaned Media rows (specs/18-hydrus-loaned-media): unmounted, type 'Hydrus', with a HydrusFiles row.
+ * Returns their IDs and hashes, in order.
+ */
+const insertLoanedTestMedia = async (db, count: number, { extension = 'png', inHydrus = true, hashes = [] as string[] } = {}): Promise<{ id: number, hash: string }[]> => {
+    const rows: { id: number, hash: string }[] = [];
+    for (let i = 0; i < count; i++) {
+        const hash = hashes[i] ?? randomBytes(32).toString('hex');
+        const { lastID } = await db.run(`INSERT INTO Media (type, isMounted, imageHash) VALUES ('Hydrus', 0, ?)`, [hash]);
+        await db.run(
+            `INSERT INTO HydrusFiles (mediaID, extension, isVideo, width, height, size, inHydrus, seenAt) VALUES (?, ?, ?, 640, 480, 1234, ?, 1)`,
+            [lastID, extension, ['mp4', 'webm'].includes(extension) ? 1 : 0, inHydrus ? 1 : 0]
+        );
+        rows.push({ id: lastID, hash });
+    }
+    return rows;
+}
+
 const insertTestUser = async (db, username: string) => {
     const { lastID } = await db.run(
         'INSERT INTO Users (username, displayName, pinHash, createdAt) VALUES (?, ?, NULL, 0)', [username, username]
@@ -247,5 +265,5 @@ const createFixtureCollections = async (app, tokens: Record<string, string>) => 
 export {
     insertMountedTestMedia, TEST_ORIGIN,
     FIXTURES_PATH, fixtureDirectories, createTestDb, createTestApp, testThumbnailDir, deferred, tagsQuery, tagFixtures,
-    insertTagLink, insertTestMedia, insertTestUser, DEFAULT_TEST_PIN, createFixtureUsers, loginAs, bearer, createMultiUserApp, createFixtureCollections,
+    insertTagLink, insertTestMedia, insertLoanedTestMedia, insertTestUser, DEFAULT_TEST_PIN, createFixtureUsers, loginAs, bearer, createMultiUserApp, createFixtureCollections,
 };

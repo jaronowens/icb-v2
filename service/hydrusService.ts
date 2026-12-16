@@ -22,13 +22,21 @@ const DEFAULT_URL: string = 'http://localhost:45869';
 const MY_TAGS_KEY: string = '6c6f63616c2074616773';
 /* GET /hydrus checks the connection live; it shouldn't hang on a Hydrus that's gone. */
 const STATUS_TIMEOUT_MS: number = 5000;
-const BODY_KEYS = ['url', 'accessKey', 'userID', 'tagServices', 'pushTagService', 'ratingService', 'reactionService'];
+const BODY_KEYS = ['url', 'accessKey', 'userID', 'tagServices', 'pushTagService', 'ratingService', 'reactionService', 'importDirectory'];
 const SYNC_KEYS = ['dryRun', 'media'];
 
-const REQUIRED_PERMISSIONS: { id: number, name: string }[] = [
+type Permission = { id: number, name: string };
+
+/* What the sync needs. Searching, serving and buying loaned files need only 'search for and fetch files', among these. */
+const REQUIRED_PERMISSIONS: Permission[] = [
     { id: PERMISSIONS.editFileTags, name: 'edit file tags' },
     { id: PERMISSIONS.searchAndFetchFiles, name: 'search for and fetch files' },
     { id: PERMISSIONS.editFileRatings, name: 'edit file ratings' },
+];
+
+/* What the Hydrus file actions need (specs/18-hydrus-loaned-media): moving files between domains and trashing them. */
+const ACTION_PERMISSIONS: Permission[] = [
+    { id: PERMISSIONS.importAndDeleteFiles, name: 'import and delete files' },
 ];
 
 type ConnectionView = Omit<HydrusConnection, 'accessKey'> & { hasAccessKey: true };
@@ -42,18 +50,25 @@ type ConnectionStatus = ConnectionView & {
 };
 
 /* The connection without its access key. Nothing else of the connection leaves the server. */
-const toView = ({ accessKey, ...rest }: HydrusConnection): ConnectionView => ({ ...rest, hasAccessKey: true });
+const toView = ({ accessKey, ...rest }: HydrusConnection): ConnectionView => ({ ...rest, importDirectory: rest.importDirectory ?? null, hasAccessKey: true });
 
-const missingPermissions = (access: HydrusAccess): string[] => access.permitsEverything
+/* The permissions in `wanted` the key lacks. By default, everything Mimi can use, as GET /hydrus reports it. */
+const missingPermissions = (access: HydrusAccess, wanted: Permission[] = [...REQUIRED_PERMISSIONS, ...ACTION_PERMISSIONS]): string[] => access.permitsEverything
     ? []
-    : REQUIRED_PERMISSIONS.filter(({ id }) => !access.permissions.includes(id)).map(({ name }) => name);
+    : wanted.filter(({ id }) => !access.permissions.includes(id)).map(({ name }) => name);
 
-/* 404 with no connection; 403 unless the caller is the linked user. */
-const requireLinkedUser = async (db, user: CurrentUser): Promise<HydrusConnection> => {
+/* The connection, or a 404 with none. */
+const requireConnection = async (db): Promise<HydrusConnection> => {
     const connection = await getHydrusConnection(db);
     if (!connection) {
         throw createError(404, 'There is no Hydrus connection');
     }
+    return connection;
+}
+
+/* 404 with no connection; 403 unless the caller is the linked user. */
+const requireLinkedUser = async (db, user: CurrentUser): Promise<HydrusConnection> => {
+    const connection = await requireConnection(db);
     if (connection.userID !== user.id) {
         throw createError(403, 'Only the user linked to Hydrus can do this');
     }
@@ -144,6 +159,12 @@ const parseConnectionBody = (body: unknown): Partial<HydrusConnection> => {
         }
         result.pushTagService = input.pushTagService;
     }
+    if (input.importDirectory !== undefined) {
+        if (input.importDirectory !== null && (typeof input.importDirectory !== 'string' || input.importDirectory === '')) {
+            throw createError(400, 'importDirectory must be the name of a directory in directories.json, or null');
+        }
+        result.importDirectory = input.importDirectory as string | null;
+    }
     for (const key of ['ratingService', 'reactionService'] as const) {
         if (input[key] !== undefined) {
             if (input[key] !== null && !isServiceKey(input[key])) {
@@ -172,12 +193,17 @@ const onlyOne = (services: HydrusService[], valid: (service: HydrusService) => b
  * PUT /hydrus: saves the connection after checking it against Hydrus. Settings left out keep their values, or get the
  * defaults on the first save. Returns the connection's status and whether it was created.
  */
-const saveConnection = async (db, factory: HydrusClientFactory, job: HydrusSyncJob, user: CurrentUser, body: unknown): Promise<{ status: ConnectionStatus, created: boolean }> => {
+const saveConnection = async (
+    db, factory: HydrusClientFactory, job: HydrusSyncJob, user: CurrentUser, body: unknown, directories: { name: string }[] = [],
+): Promise<{ status: ConnectionStatus, created: boolean }> => {
     const existing = await getHydrusConnection(db);
     if (existing && existing.userID !== null && existing.userID !== user.id) {
         throw createError(403, 'Only the user linked to Hydrus can change the connection');
     }
     const input = parseConnectionBody(body);
+    if (input.importDirectory && !directories.some(directory => directory.name === input.importDirectory)) {
+        throw createError(400, `importDirectory: there's no directory named ${input.importDirectory} in directories.json`);
+    }
     if (job.status().state === 'running') {
         throw createError(409, 'A Hydrus sync is running: wait for it to finish');
     }
@@ -230,7 +256,8 @@ const saveConnection = async (db, factory: HydrusClientFactory, job: HydrusSyncJ
         throw createError(400, `There is no user ${userID}`);
     }
 
-    const connection: HydrusConnection = { url, accessKey, userID, tagServices, pushTagService, ratingService, reactionService };
+    const importDirectory = input.importDirectory !== undefined ? input.importDirectory : existing?.importDirectory ?? null;
+    const connection: HydrusConnection = { url, accessKey, userID, tagServices, pushTagService, ratingService, reactionService, importDirectory };
     await withTransaction(db, async () => {
         const removed = (existing?.tagServices ?? []).filter(key => !tagServices.includes(key));
         await deleteHydrusRecordForTagServices(db, removed);
@@ -297,7 +324,7 @@ const startSync = async (db, factory: HydrusClientFactory, job: HydrusSyncJob, u
     }
     const client: HydrusClient = factory(connection);
     const access = await callHydrus(() => client.verifyAccessKey());
-    const missing = missingPermissions(access);
+    const missing = missingPermissions(access, REQUIRED_PERMISSIONS);
     if (missing.length > 0) {
         throw createError(400, `The Hydrus access key is missing permissions: ${missing.join(', ')}`);
     }
@@ -312,6 +339,7 @@ const getSync = async (db, job: HydrusSyncJob, user: CurrentUser) => {
 }
 
 export {
+    requireConnection, requireLinkedUser, callHydrus, asHttpError, missingPermissions,
     getConnectionStatus, saveConnection, deleteConnection, listServices, startSync, getSync,
-    ConnectionStatus, ConnectionView, DEFAULT_URL, REQUIRED_PERMISSIONS,
+    ConnectionStatus, ConnectionView, DEFAULT_URL, REQUIRED_PERMISSIONS, ACTION_PERMISSIONS,
 };

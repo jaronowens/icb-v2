@@ -26,7 +26,7 @@ const DIMENSIONS = {
     'exif-rotated.jpg': [80, 120],
 };
 
-const MEDIA_NODE_KEYS = ['id', 'name', 'width', 'height', 'extension', 'isVideo', 'source', 'tags', 'imageURL', 'imageHash', 'previewURL'];
+const MEDIA_NODE_KEYS = ['id', 'name', 'width', 'height', 'extension', 'isVideo', 'source', 'tags', 'imageURL', 'imageHash', 'previewURL', 'fileSource'];
 const FILE_KEYS = ['id', 'name', 'extension', 'isVideo', 'imageURL', 'previewURL', 'source'];
 
 describe('GET /media', () => {
@@ -194,7 +194,7 @@ describe('GET /media/:id and /media/unmounted', () => {
         const res = await request(app).get(`/media/${unmountedID}`).expect(200);
         assert.deepEqual(res.body, {
             id: unmountedID, name: null, width: null, height: null, extension: null, isVideo: null, source: null,
-            tags: ['kept-tag'], imageURL: null, imageHash: 'no-such-file', previewURL: null,
+            tags: ['kept-tag'], imageURL: null, imageHash: 'no-such-file', previewURL: null, fileSource: null,
             isMounted: false, files: [], hydrus: null,
         });
     });

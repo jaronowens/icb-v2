@@ -93,6 +93,11 @@ Compiled output lives only in `/build`, which is git-ignored and regenerated on 
 | `/hydrus/services` | GET | Lists Hydrus's services, for choosing settings. |
 | `/hydrus/sync` | POST | Starts a sync of tags and ratings with Hydrus, or a dry run. Returns `202`. |
 | `/hydrus/sync` | GET | Returns the sync job's progress and the last report. |
+| `/hydrus/files` | GET | Searches Hydrus and returns media nodes, making a loaned media node for each new file. |
+| `/hydrus/files/:hash` | GET | Streams a loaned file from Hydrus, with `Range` support. No token needed. |
+| `/hydrus/files/buy` | POST | Copies loaned files into the import directory, making them local. |
+| `/hydrus/files/domains` | POST | Copies files into Hydrus file domains, or takes them out. Linked user only. |
+| `/hydrus/files/trash` | POST | Sends loaned files to Hydrus's trash and deletes them in Mimi. Linked user only. |
 
 
 *Detailed usage descriptions of endpoints and their usage will go under the headers below as they are created.*
@@ -137,6 +142,8 @@ Each item then looks like this, with the `user` and `apps` objects added to the 
 { "id": 7, "...": "...", "user": { "rating": 4, "reaction": "like", "views": 12, "chances": 10, "picks": 3 },
   "apps": { "session": { "viewed": 12, "liked": 3 }, "quiz": {} } }
 ```
+
+**Where an item's file comes from.** Every media node has `fileSource`: `local` when the item has a file on disk, `hydrus` when it's a *loaned* item whose file comes from Hydrus (see [`/hydrus`](#hydrus)), or `null` when it has no file anywhere, in which case every file field is `null`. `GET /media` returns only items with a local file. `GET /media/:id`, collections and rank matchups show loaned items too. `GET /media/unmounted` lists items with no file anywhere, leaving out the ones Hydrus had when Mimi last checked.
 
 **Authentication:** every `/media` route needs a token in the `Authorization: Bearer <token>` header in multi-user mode, including `GET /media/:id`, `POST`, `PUT` and `DELETE`. In single-user mode no token is needed. Image files (`/<directory name>/...`) and `/thumbnails` stay open, because `<img>` tags can't send a token. A missing, malformed, invalid or expired token gets `401`.
 
@@ -457,17 +464,17 @@ curl "http://localhost:<port>/media?sort=rank&include=rank&count=20" -H "Authori
 
 #### `/hydrus`
 
-Links Mimi to a [Hydrus](https://hydrusnetwork.github.io/hydrus/) client through its [Client API](https://hydrusnetwork.github.io/hydrus/developer_api.html), and syncs tags, ratings and reactions for the media both sides have. The design is in [specs/16-hydrus-integration/spec.md](specs/16-hydrus-integration/spec.md). Mimi works the same with no connection.
+Links Mimi to a [Hydrus](https://hydrusnetwork.github.io/hydrus/) client through its [Client API](https://hydrusnetwork.github.io/hydrus/developer_api.html), and syncs tags, ratings and reactions for the media both sides have. It can also use files only Hydrus has (see [Loaned media](#loaned-media)). The design is in [specs/16-hydrus-integration/spec.md](specs/16-hydrus-integration/spec.md). Mimi works the same with no connection.
 
 - **Linking is by hash.** A Media row is linked when Hydrus has a file with the same sha256 in a local file domain (not only in the trash). Media Hydrus doesn't have is never sent to it.
-- **The linked user.** One Mimi user's `rating` and `reaction` sync with Hydrus. Tags are shared by every user, so they always sync. The linked user is the only one who can change the connection, list services or sync; anyone logged in can read `GET /hydrus`.
+- **The linked user.** One Mimi user's `rating` and `reaction` sync with Hydrus. Tags are shared by every user, so they always sync. The linked user is the only one who can change the connection, list services, sync, or move and trash files in Hydrus; anyone logged in can read `GET /hydrus`, search Hydrus and buy files.
 - **The record.** Mimi keeps what Hydrus looked like for each linked item at the last sync. Each sync compares Mimi now, Hydrus now and the record, and copies whatever changed on one side to the other. When both sides changed a rating, **Mimi wins**. The first sync of an item merges both sides and removes nothing.
 - **Tags** sync in Hydrus's stored form (no siblings or parents). Tags added in Mimi go to `pushTagService`. A tag removed in Mimi is deleted from every synced Hydrus service that has it.
 - **Syncs only run when asked**, in the background, one at a time. A dry run reports what a real sync would change and changes nothing.
 
 **Setting up:**
 
-1. In Hydrus, open `services > review services > client api` and add an access key with these permissions: *search for and fetch files*, *edit file tags* and *edit file ratings*.
+1. In Hydrus, open `services > review services > client api` and add an access key with these permissions: *search for and fetch files*, *edit file tags* and *edit file ratings*. Add *import and delete files* to move files between domains and trash them from Mimi.
 2. Connect: `PUT /hydrus` with `{ "accessKey": "<key>" }`. Everything else has a default: the URL `http://localhost:45869`, every local tag service, pushing to `my tags`, and the only 0–5 numerical rating service and the only like/dislike service, if there's exactly one of each. The caller becomes the linked user.
 3. Preview: `POST /hydrus/sync` with `{ "dryRun": true }`, then read the report from `GET /hydrus/sync`.
 4. Sync: `POST /hydrus/sync` with `{}`. Repeat whenever you want the two sides brought together.
@@ -475,11 +482,16 @@ Links Mimi to a [Hydrus](https://hydrusnetwork.github.io/hydrus/) client through
 | Endpoint | Body | Success | Errors |
 | -------- | ---- | ------- | ------ |
 | `GET /hydrus` | | `200` the connection and its `state` | `401`, `404` no connection |
-| `PUT /hydrus` | `{ url?, accessKey?, userID?, tagServices?, pushTagService?, ratingService?, reactionService? }` | `201` created, `200` changed | `400` bad value, unknown service or refused key, `401`, `403` not the linked user, `409` a sync is running, `502` Hydrus can't be reached |
+| `PUT /hydrus` | `{ url?, accessKey?, userID?, tagServices?, pushTagService?, ratingService?, reactionService?, importDirectory? }` | `201` created, `200` changed | `400` bad value, unknown service or refused key, `401`, `403` not the linked user, `409` a sync is running, `502` Hydrus can't be reached |
 | `DELETE /hydrus` | | `204` | `401`, `403`, `404`, `409` |
 | `GET /hydrus/services` | | `200` array of `{ key, name, type, typePretty, minStars?, maxStars?, allowsZero? }` | `401`, `403`, `404`, `502` |
 | `POST /hydrus/sync` | `{ dryRun?, media? }` | `202` `{ status, report }` | `400` bad body, unknown media or missing permissions, `401`, `403`, `404`, `409` already running, `502` |
 | `GET /hydrus/sync` | | `200` `{ status, report }` | `401`, `403`, `404` |
+| `GET /hydrus/files` | query: `domain?`, `tags?`, `sort?`, `count?`, `include?`, `apps?` | `200` `{ total, unsupported, deleted, items }` | `400` bad query or not a local file domain, `401`, `404`, `409` a synced service is gone, `502` |
+| `GET /hydrus/files/:hash` | | `200`, or `206` for a `Range` | `404` not a loaned file, or no connection, `502` |
+| `POST /hydrus/files/buy` | `{ media }`, up to 100 IDs | `200` `{ results }` | `400` bad body or no import directory, `401`, `404`, `502` |
+| `POST /hydrus/files/domains` | `{ media, add?, remove? }`, up to 500 IDs | `200` `{ results }` | `400` bad body, not a local file domain or missing permission, `401`, `403`, `404`, `502` |
+| `POST /hydrus/files/trash` | `{ media, reason? }`, up to 500 IDs | `200` `{ results }` | `400` bad body or missing permission, `401`, `403`, `404`, `502` |
 
 **Fields:**
 
@@ -488,6 +500,23 @@ Links Mimi to a [Hydrus](https://hydrusnetwork.github.io/hydrus/) client through
 - `media` in `POST /hydrus/sync` limits the sync to those media IDs.
 - The report is `{ dryRun, state, startedAt, finishedAt, error?, totals, items, skippedTags, displayOnlyTags }`. `items` lists only media with a change, a conflict or a skip. `skippedTags` are Hydrus tags Mimi can't hold (such as ones starting with `-`). `displayOnlyTags` counts tags Hydrus shows only through parents, which this version doesn't sync. Only the last report is kept, until the server restarts.
 - `GET /media/:id` includes `hydrus: { syncedAt }` for a linked item, or `null`.
+- `importDirectory` is the name of a directory in `directories.json`, where bought files go, or `null`. `missingPermissions` includes *import and delete files* when the key lacks it, though syncing doesn't need it.
+
+##### Loaned media
+
+Mimi can use files that **only Hydrus has**. The design is in [specs/18-hydrus-loaned-media/spec.md](specs/18-hydrus-loaned-media/spec.md). A *loaned* item is an ordinary media node whose file comes from Hydrus, so it can be rated, tagged, compared and added to collections like any other. With no connection, loaned items have no file (`fileSource: null`), and come back when a connection is made.
+
+- **Search.** `GET /hydrus/files` searches Hydrus and answers with media nodes, in Hydrus's order. A file Mimi hasn't seen gets a new loaned node, and its first sync copies its Hydrus tags and the linked user's rating and reaction into Mimi (it never writes to Hydrus). Nodes that already existed, local ones included, are returned as they are and aren't synced. Deleted hashes are skipped.
+  - `domain`: a local file domain's service key, or `all` (the default): every local file domain, not the trash.
+  - `tags`: a JSON-URL-encoded array of Hydrus search terms, sent as they are, `system:` predicates included. `[]` (the default) finds everything. Mimi adds a `system:filetype` term so only the file types it supports come back.
+  - `sort`: `imported` (the default, newest first) or `random`. `count`: 1 to 500, default 100: the first `count` files. There's no offset; narrow a search with Hydrus terms such as `system:import time` instead.
+  - `include` and `apps` as on `GET /media`.
+  - The answer: `total` is Hydrus's number of matches; `deleted` and `unsupported` count the files among the first `count` skipped because their hash was deleted in Mimi, or because their type isn't supported; `items` are the nodes.
+- **Files and thumbnails.** A loaned node's `imageURL` is `/hydrus/files/<hash>`, which streams the file from Hydrus and passes `Range` through, so videos can seek. It serves only loaned files' hashes. `previewURL` is a thumbnail, made from Hydrus on its first request and then served from disk.
+- **Buying** copies a loaned file into the connection's `importDirectory` as `<hash>.<extension>`, checks its hash, and makes the item local, keeping its ID, tags, user data and collections. Each ID is answered with `bought`, `already local`, `not loaned` or `failed` (with a `reason`).
+- **Domains** (`add`, `remove`: arrays of local file domain keys) works on items Hydrus has, loaned or local. A removal that would leave a file in no local file domain would send it to Hydrus's trash, so it's refused as `use trash`. Each ID is answered with `done`, `use trash`, `not in Hydrus` or `failed`.
+- **Trash** sends loaned files to Hydrus's trash, then deletes those items in Mimi and puts their hashes on the [deleted list](#deleting-media), so a later search skips them even if they're restored in Hydrus. Items with a file on disk are never trashed (`local`). `reason` goes to Hydrus, default `"Trashed from Mimi"`. Nothing is deleted permanently in Hydrus. Each ID is answered with `deleted`, `local`, `not loaned` or `failed`.
+- `results` lists every ID given, in order, as `{ id, status, reason? }`.
 
 **Example:**
 
@@ -499,6 +528,11 @@ curl -X POST http://localhost:<port>/hydrus/sync -H "Authorization: Bearer <toke
   -d '{"dryRun":true}'
 
 curl http://localhost:<port>/hydrus/sync -H "Authorization: Bearer <token>"
+
+curl "http://localhost:<port>/hydrus/files?domain=<service key>&sort=random&count=50&include=user,rank" -H "Authorization: Bearer <token>"
+
+curl -X POST http://localhost:<port>/hydrus/files/buy -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+  -d '{"media":[12,15]}'
 ```
 
 ### Available Commands
@@ -558,6 +592,6 @@ The features below are planned to be implemented. They are listed roughly in ord
 | User Data                                                               | Set media as favorites, and collect usage data on media. Expose endpoints to allow for user data to be changed by API requests with the proper permissions.                                                                        | ✅            | [yes](specs/13-user-data/spec.md)          |
 | Chances                                                                 | Add a `chances` counter (times media was shown where it could be picked) so pick rates aren't diluted by display-only views.                                                                                                       | ✅            | [yes](specs/14-chances/spec.md)            |
 | Trueskill/OpenSkill                                                     | Add endpoints to support learning a user's tag preferences by showing them two media items and asking which one they prefer.                                                                                                       | ✅            | [yes](specs/trueskill/claude-spec.md)      |
-| [Hydrus](https://hydrusnetwork.github.io/hydrus/index.html) Integration | Uses the [Hydrus Client API](https://hydrusnetwork.github.io/hydrus/developer_api.html) to sync Mimi-API's state with Hydrus and allow for changes to relevant user data to also affect Hydrus. Tags and ratings sync both ways; loaned media (browsing and importing Hydrus files) is next. | Partly        | [yes](specs/16-hydrus-integration/spec.md) |
+| [Hydrus](https://hydrusnetwork.github.io/hydrus/index.html) Integration | Uses the [Hydrus Client API](https://hydrusnetwork.github.io/hydrus/developer_api.html) to sync Mimi-API's state with Hydrus and allow for changes to relevant user data to also affect Hydrus. Tags and ratings sync both ways, and loaned media lets Mimi search, show, buy and trash files only Hydrus has. | ✅            | [yes](specs/16-hydrus-integration/spec.md), [yes](specs/18-hydrus-loaned-media/spec.md) |
 | Media Deletion                                                          | Delete media nodes and everything attached to them, with a blacklist of hashes so deleted files on disk stay hidden, and a way to list and restore them.                                                                          | ✅            | [yes](specs/17-media-deletion/spec.md)     |
 

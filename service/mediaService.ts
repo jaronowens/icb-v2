@@ -16,6 +16,7 @@ import { parseJsonStringArray, parseMediaSearch, INCLUDE_PARAMS } from "../util/
 import { setMediaTags } from "./tagService";
 import { Directory } from "./startupService";
 import { previewURL } from "./thumbnailSettings";
+import { resolveFile, isHydrusActive } from "./fileSource";
 import { getUserMedia } from "./userMediaService";
 import { getAppMediaDataForApps } from "../repository/apps";
 import { isBlacklisted } from "../repository/deletedMedia";
@@ -23,36 +24,28 @@ import { CurrentUser } from "../entity/user";
 import { ensureFresh } from "./rankService";
 import { getRankScores } from "../repository/rank";
 
-/* A row from getMedia or getMediaById as a GET /media entry. Keeps the key order GET /media has always had. */
-const toMediaNode = (row): MediaNode => ({
-    id: row.id,
-    name: row.name,
-    width: row.width,
-    height: row.height,
-    extension: row.extension,
-    // SQLite stores booleans as 1/0; the API answers with a real boolean
-    isVideo: !!row.isVideo,
-    source: row.source,
-    tags: JSON.parse(row.tags),
-    imageURL: absoluteURL(row.imageURL),
-    imageHash: row.imageHash,
-    previewURL: previewURL(row.imageURL, row.imageHash, row.extension)
-});
-
-/* An unmounted Media row: only its own fields, with everything that comes from a Local file set to null. */
-const unmountedNode = (row): MediaNode => ({
-    id: row.id,
-    name: null,
-    width: null,
-    height: null,
-    extension: null,
-    isVideo: null,
-    source: null,
-    tags: JSON.parse(row.tags),
-    imageURL: null,
-    imageHash: row.imageHash,
-    previewURL: null
-});
+/*
+ * A row from the media repository as a media node, with its file from wherever the file-source rule says
+ * (service/fileSource.ts): a local file, Hydrus when `hydrusActive`, or nothing, when every file field is null. Keeps
+ * the key order GET /media has always had, with fileSource last.
+ */
+const toNode = (row, hydrusActive: boolean): MediaNode => {
+    const file = resolveFile(row, hydrusActive);
+    return {
+        id: row.id,
+        name: file.name,
+        width: file.width,
+        height: file.height,
+        extension: file.extension,
+        isVideo: file.isVideo,
+        source: file.source,
+        tags: JSON.parse(row.tags),
+        imageURL: file.imageURL,
+        imageHash: row.imageHash,
+        previewURL: file.previewURL,
+        fileSource: file.fileSource,
+    };
+}
 
 /**
  * Adds `apps` to each of `nodes` for include `apps=`: the caller's AppMediaData in one bulk query (chunked by media ID),
@@ -97,8 +90,9 @@ const searchMediaNodes = async (db, user: CurrentUser, rawQuery: Record<string, 
         }
         return [];
     }
+    // every row here is mounted, so Hydrus never comes into it
     const nodes = rows.map(row => {
-        const node = toMediaNode(row);
+        const node = toNode(row, false);
         if (includes.user) {
             node.user = { rating: row.userRating, reaction: row.userReaction, views: row.userViews, chances: row.userChances,
                 picks: row.userPicks };
@@ -115,13 +109,14 @@ const searchMediaNodes = async (db, user: CurrentUser, rawQuery: Record<string, 
 }
 
 /**
- * The nodes for `ids`, in the order given, unmounted rows in the unmounted shape. An id with no Media row is skipped.
- * One lookup per chunk of ids, so collections of any size stay cheap.
+ * The nodes for `ids`, in the order given, each with its file from the file-source rule. An id with no Media row is
+ * skipped. One lookup per chunk of ids, so collections of any size stay cheap.
  */
 const getMediaNodesByIds = async (db, ids: number[]): Promise<MediaNode[]> => {
     const rows = await getMediaRowsByIds(db, ids);
+    const hydrusActive = await isHydrusActive(db);
     const byID = new Map<number, MediaNode>(
-        rows.map(row => [row.id, row.isMounted ? toMediaNode(row) : unmountedNode(row)])
+        rows.map(row => [row.id, toNode(row, hydrusActive)])
     );
     return ids.filter(id => byID.has(id)).map(id => byID.get(id));
 }
@@ -149,7 +144,8 @@ const getMediaDetail = async (db, user: CurrentUser | null, id: number, rawQuery
     }
     let detail: MediaDetail;
     if (!row.isMounted) {
-        detail = { ...unmountedNode(row), isMounted: false, files: [] };
+        // a loaned row (specs/18-hydrus-loaned-media) still has no local files
+        detail = { ...toNode(row, await isHydrusActive(db)), isMounted: false, files: [] };
     } else {
         // each file's preview uses its own imageHash, which getLocalNodesForMedia selects only for this
         const files: MediaFile[] = (await getLocalNodesForMedia(db, id)).map(file => ({
@@ -161,7 +157,7 @@ const getMediaDetail = async (db, user: CurrentUser | null, id: number, rawQuery
             previewURL: previewURL(file.imageURL, file.imageHash, file.extension),
             source: file.source
         }));
-        detail = { ...toMediaNode(row), isMounted: true, files };
+        detail = { ...toNode(row, false), isMounted: true, files };
     }
     const syncedAt = await getHydrusSyncedAt(db, id);
     detail.hydrus = syncedAt === null ? null : { syncedAt };
@@ -211,7 +207,8 @@ const getNodesWithIncludes = async (db, user: CurrentUser, ids: number[], rawInc
 
 const getUnmountedMediaNodes = async (db) => {
     const rows = await getUnmountedMedia(db);
-    return rows.map(row => ({ ...unmountedNode(row), isMounted: false }));
+    // none of these rows has a file anywhere, so the rule always gives nothing
+    return rows.map(row => ({ ...toNode(row, false), isMounted: false }));
 }
 
 /* Windows paths are case-insensitive, so compare them that way there. */

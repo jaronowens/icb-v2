@@ -137,7 +137,8 @@ router.delete('/:id', authenticate, async (req, res) => {
 router.delete('/', authenticate, async (req, res) => {
     const ids = parseDeleteBody(req.body);
     const db = await req.app.locals.db;
-    res.json(await deleteMedia(db, req.app.locals.thumbnails ?? null, ids));
+    const { deleted, notFound } = await deleteMedia(db, req.app.locals.thumbnails ?? null, ids);
+    res.json({ deleted, notFound });
 });
 
 export default router;

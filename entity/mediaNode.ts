@@ -1,6 +1,9 @@
 import { UserMediaData } from './userData';
 
-/* An entry in GET /media. For unmounted media, every field that comes from its Local file is null. */
+/*
+ * An entry in GET /media. A loaned item's file fields come from Hydrus (specs/18-hydrus-loaned-media). With no file
+ * anywhere, every file field is null.
+ */
 interface MediaNode {
     id: number;
     name: string;
@@ -13,6 +16,7 @@ interface MediaNode {
     imageURL: string;
     imageHash: string;
     previewURL: string; // a thumbnail for jpg/jpeg/png/webp, otherwise the same as imageURL. null for unmounted media
+    fileSource: 'local' | 'hydrus' | null; // where the file comes from (specs/18-hydrus-loaned-media); null with no file
     user?: UserMediaValues; // with include=user: the caller's data for this media
     rankScore?: number | null; // with include=rank: the caller's rank score (specs/trueskill), null with no affinities
     apps?: Record<string, Record<string, unknown>>; // with apps=: the caller's app data, by app ID

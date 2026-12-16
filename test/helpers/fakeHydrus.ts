@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
     HydrusClient, HydrusClientFactory, HydrusClientSettings, HydrusService, HydrusFileMetadata, TagActions,
     HydrusUnreachableError, HydrusAuthError, HydrusRequestError,
@@ -11,6 +12,7 @@ const KEYS = {
     repository: 'repository-domain',
     trash: '7472617368',
     allLocalFiles: '616c6c206c6f63616c2066696c6573',
+    combinedLocal: '616c6c206c6f63616c206d65646961',
     score: 'score-service',
     favorites: '6661766f757269746573',
     came: 'came-service',
@@ -23,13 +25,20 @@ const DEFAULT_SERVICES: HydrusService[] = [
     { key: KEYS.repository, name: 'repository', type: 2, typePretty: 'local file domain' },
     { key: KEYS.trash, name: 'trash', type: 14, typePretty: 'local trash file domain' },
     { key: KEYS.allLocalFiles, name: 'hydrus local file storage', type: 15, typePretty: 'virtual combined local file domain' },
+    { key: KEYS.combinedLocal, name: 'combined local file domains', type: 21, typePretty: 'virtual combined local media domain' },
     { key: KEYS.score, name: 'score', type: 6, typePretty: 'local numerical rating service', minStars: 0, maxStars: 5, allowsZero: true },
     { key: KEYS.favorites, name: 'favorites', type: 7, typePretty: 'local like/dislike rating service' },
     { key: KEYS.came, name: 'came', type: 22, typePretty: 'local inc/dec rating service' },
 ];
 
 type FakeFile = {
-    domains: Set<string>;
+    domains: Set<string>; // may include the trash
+    mime: string;
+    width: number | null;
+    height: number | null;
+    bytes: Buffer;
+    importOrder: number;
+    deleteReason?: string;
     tags: Map<string, Set<string>>; // storage tags by service
     parents: Map<string, string[]>; // extra display-only tags by service, standing in for parents
     ratings: Record<string, number | boolean | null>;
@@ -37,6 +46,10 @@ type FakeFile = {
 
 type FileSpec = {
     domains?: string[];
+    mime?: string;
+    width?: number | null;
+    height?: number | null;
+    bytes?: Buffer; // the file's contents; a few bytes made from the hash by default (they don't hash to it)
     tags?: Record<string, string[]>;
     parents?: Record<string, string[]>;
     ratings?: Record<string, number | boolean | null>;
@@ -54,7 +67,7 @@ const clean = (tag: string): string => tag.trim().toLowerCase();
 class FakeHydrus {
     services: HydrusService[] = DEFAULT_SERVICES.map(service => ({ ...service }));
     files = new Map<string, FakeFile>();
-    permissions: number[] = [2, 3, 9];
+    permissions: number[] = [1, 2, 3, 9];
     permitsEverything = false;
     unreachable = false;
     unauthorized = false;
@@ -67,13 +80,36 @@ class FakeHydrus {
     }
     private gates = new Map<string, Promise<void>>();
 
-    addFile(hash: string, { domains = [KEYS.myFiles], tags = {}, parents = {}, ratings = {} }: FileSpec = {}): void {
+    private imports = 0;
+
+    addFile(hash: string, { domains = [KEYS.myFiles], tags = {}, parents = {}, ratings = {}, mime = 'image/png', width = 640, height = 480, bytes }: FileSpec = {}): void {
         this.files.set(hash, {
             domains: new Set(domains),
+            mime,
+            width,
+            height,
+            bytes: bytes ?? Buffer.from(`fake file ${hash}`),
+            importOrder: ++this.imports,
             tags: new Map(Object.entries(tags).map(([key, list]) => [key, new Set(list.map(clean))])),
             parents: new Map(Object.entries(parents)),
             ratings: { [KEYS.score]: null, [KEYS.favorites]: null, [KEYS.came]: 0, ...ratings },
         });
+    }
+
+    /* Adds a file whose hash really is the sha256 of `bytes`, and returns that hash. */
+    addFileFromBytes(bytes: Buffer, spec: Omit<FileSpec, 'bytes'> = {}): string {
+        const hash = createHash('sha256').update(bytes).digest('hex');
+        this.addFile(hash, { ...spec, bytes });
+        return hash;
+    }
+
+    /* The keys of the local file domains (type 2). */
+    localDomains(): Set<string> {
+        return new Set(this.services.filter(service => service.type === 2).map(service => service.key));
+    }
+
+    domainsOf(hash: string): string[] {
+        return [...(this.files.get(hash)?.domains ?? [])].sort();
     }
 
     tagsOf(hash: string, service: string = KEYS.myTags): string[] {
@@ -123,12 +159,42 @@ class FakeHydrus {
     private metadataFor(hash: string): HydrusFileMetadata {
         const file = this.files.get(hash);
         if (!file) {
-            return { hash, known: false, currentFileServices: [], storageTags: new Map(), displayTags: new Map(), ratings: {} };
+            return { hash, known: false, currentFileServices: [], storageTags: new Map(), displayTags: new Map(), ratings: {},
+                mime: null, size: null, width: null, height: null };
         }
         const tagServices = this.services.filter(service => service.type === 5).map(service => service.key);
         const storageTags = new Map(tagServices.map(key => [key, [...(file.tags.get(key) ?? [])].sort()]));
         const displayTags = new Map(tagServices.map(key => [key, [...new Set([...(storageTags.get(key) ?? []), ...(file.parents.get(key) ?? [])])].sort()]));
-        return { hash, known: true, currentFileServices: [...file.domains], storageTags, displayTags, ratings: { ...file.ratings } };
+        return { hash, known: true, currentFileServices: [...file.domains], storageTags, displayTags, ratings: { ...file.ratings },
+            mime: file.mime, size: file.bytes.length, width: file.width, height: file.height };
+    }
+
+    /* Whether a file matches one search term. Plain tags match any tag service's storage tags; a leading - negates. */
+    private matches(file: FakeFile, term: string): boolean {
+        if (term === 'system:everything') {
+            return true;
+        }
+        if (term.startsWith('system:filetype')) {
+            // stands in for Hydrus's filter: the fake only knows the supported types' mimes
+            return ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'video/mp4', 'video/webm'].includes(file.mime);
+        }
+        if (term.startsWith('system:')) {
+            return true;
+        }
+        const negated = term.startsWith('-');
+        const tag = clean(negated ? term.slice(1) : term);
+        const has = [...file.tags.values()].some(tags => tags.has(tag));
+        return negated ? !has : has;
+    }
+
+    /* Removes a file from domains, as Hydrus's delete_files does: with no local domain left, it goes to the trash. */
+    private removeFromDomains(file: FakeFile, keys: string[], reason: string): void {
+        keys.forEach(key => file.domains.delete(key));
+        const local = this.localDomains();
+        if (![...file.domains].some(key => local.has(key))) {
+            file.domains.add(KEYS.trash);
+            file.deleteReason = reason;
+        }
     }
 
     client(): HydrusClient {
@@ -156,6 +222,71 @@ class FakeHydrus {
                     add.forEach(tag => tags.add(clean(tag)));
                     remove.forEach(tag => tags.delete(clean(tag)));
                     file.tags.set(key, tags);
+                }
+            },
+            searchFiles: async ({ tags, fileServiceKey, sort }) => {
+                await this.enter('searchFiles', [{ tags, fileServiceKey, sort }]);
+                if (tags.length === 0) {
+                    return []; // as Hydrus: an empty search finds nothing
+                }
+                const local = this.localDomains();
+                const inDomain = (file: FakeFile) => fileServiceKey === undefined || fileServiceKey === KEYS.combinedLocal
+                    ? [...file.domains].some(key => local.has(key))
+                    : file.domains.has(fileServiceKey);
+                const found = [...this.files.entries()]
+                    .filter(([, file]) => inDomain(file) && tags.every(term => this.matches(file, term)))
+                    .sort(([, a], [, b]) => b.importOrder - a.importOrder)
+                    .map(([hash]) => hash);
+                if (sort === 'random') {
+                    found.reverse(); // a different order, and still predictable in tests
+                }
+                return found;
+            },
+            getFile: async (hash: string, { range }: { range?: string, signal?: AbortSignal, timeoutMs?: number } = {}) => {
+                await this.enter('getFile', [hash, range]);
+                const file = this.files.get(hash);
+                if (!file) {
+                    throw new HydrusRequestError(404, 'Hydrus answered 404 to /get_files/file: The client does not have this file!');
+                }
+                const total = file.bytes.length;
+                const match = range ? /^bytes=(\d+)-(\d*)$/.exec(range) : null;
+                if (match) {
+                    const start = Number(match[1]);
+                    const end = match[2] === '' ? total - 1 : Math.min(Number(match[2]), total - 1);
+                    if (start >= total || start > end) {
+                        return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${total}` } });
+                    }
+                    return new Response(new Uint8Array(file.bytes.subarray(start, end + 1)), {
+                        status: 206,
+                        headers: { 'Content-Type': file.mime, 'Content-Range': `bytes ${start}-${end}/${total}`, 'Accept-Ranges': 'bytes',
+                            'Content-Length': String(end - start + 1) },
+                    });
+                }
+                return new Response(new Uint8Array(file.bytes), {
+                    status: 200,
+                    headers: { 'Content-Type': file.mime, 'Content-Length': String(total), 'Accept-Ranges': 'bytes' },
+                });
+            },
+            migrateFiles: async (hashes: string[], fileServiceKey: string) => {
+                await this.enter('migrateFiles', [hashes, fileServiceKey]);
+                for (const hash of hashes) {
+                    const file = this.files.get(hash);
+                    if (!file) {
+                        throw new HydrusRequestError(404, `fake Hydrus has no file ${hash}`);
+                    }
+                    file.domains.add(fileServiceKey);
+                    file.domains.delete(KEYS.trash);
+                }
+            },
+            deleteFiles: async (hashes: string[], fileServiceKey: string | null, reason: string) => {
+                await this.enter('deleteFiles', [hashes, fileServiceKey, reason]);
+                for (const hash of hashes) {
+                    const file = this.files.get(hash);
+                    if (!file) {
+                        continue; // Hydrus ignores files it doesn't have
+                    }
+                    const keys = fileServiceKey === null || fileServiceKey === KEYS.combinedLocal ? [...this.localDomains()] : [fileServiceKey];
+                    this.removeFromDomains(file, keys, reason);
                 }
             },
             setRating: async (hashes: string[], serviceKey: string, value: number | boolean | null) => {

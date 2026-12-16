@@ -12,6 +12,9 @@ interface HydrusConnection {
     pushTagService: string;
     ratingService: string | null;
     reactionService: string | null;
+    // where bought files go (specs/18-hydrus-loaned-media): a directory name from directories.json. Missing on
+    // connections saved before it existed, which reads the same as null
+    importDirectory?: string | null;
 }
 
 type Reaction = 'like' | 'dislike';

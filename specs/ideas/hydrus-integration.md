@@ -39,7 +39,7 @@ A modifed session that uses loaned media from Hydrus to sift through a queue of 
 
 ## Notes from spec 16
 
-*Added by Claude after [spec 16](../16-hydrus-integration/spec.md) (linking and syncing tags and ratings) was built. These are recommendations for the loaned-media spec (17) that came up while planning 16 but weren't written down anywhere else.*
+*Added by Claude after [spec 16](../16-hydrus-integration/spec.md) (linking and syncing tags and ratings) was built. These are recommendations for the loaned-media spec ([18](../18-hydrus-loaned-media/spec.md)) that came up while planning 16 but weren't written down anywhere else.*
 
 1. **Create a Media row the first time a loaned file is used.** This avoids "virtual" media, and answers the user-data question above: once a row exists, user data, comparisons and ranking work with no new cross-linking. It also gives Discover a way to remember which files it has shown, so passed-over files can come back later.
 2. **Pass files and thumbnails through Mimi.** The front end can't hold the access key, so Mimi proxies them (Hydrus has `/get_files/file` and `/get_files/thumbnail`). `imageURL` and `previewURL` need a form that points at Mimi's proxy. When Hydrus is offline, those requests should fail cleanly.

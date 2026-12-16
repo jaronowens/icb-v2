@@ -15,8 +15,7 @@ import { getMediaPreviewRowsByIds } from '../repository/media';
 import { parseBody } from '../util/body';
 import { withTransaction } from '../util/transaction';
 import { getMediaNodesByIds } from './mediaService';
-import { previewURL } from './thumbnailSettings';
-import { absoluteURL } from '../util/requestURL';
+import { resolveFile, isHydrusActive } from './fileSource';
 
 const NAME_MAX_LENGTH = 128;
 const DESCRIPTION_MAX_LENGTH = 2000;
@@ -255,11 +254,12 @@ const listCollections = async (db, user: CurrentUser, query: unknown): Promise<C
     const neededIDs = withThumbnails
         ? [...new Set(links.map(link => link.mediaID))]
         : [...new Set(rows.map(row => row.coverMediaID).filter(id => id !== null))];
+    const hydrusActive = await isHydrusActive(db);
     const sources = new Map<number, ThumbnailSource>(
         (await getMediaPreviewRowsByIds(db, neededIDs)).map(row => {
-            // unmounted media have no preview, whatever Local row they still point at (as in unmountedNode)
-            const imagePath = row.isMounted ? row.imageURL : null;
-            return [row.id, { id: row.id, imageURL: absoluteURL(imagePath), previewURL: previewURL(imagePath, row.imageHash, row.extension) }];
+            // the file-source rule, as for nodes: media with no file anywhere have no preview
+            const { imageURL, previewURL } = resolveFile(row, hydrusActive);
+            return [row.id, { id: row.id, imageURL, previewURL }];
         })
     );
     return rows.map(row => {

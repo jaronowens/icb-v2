@@ -1,7 +1,10 @@
 /*
  * A small client for the Hydrus Client API (https://hydrusnetwork.github.io/hydrus/developer_api.html): only the calls
- * the Hydrus sync needs (specs/16-hydrus-integration). Uses Node's global fetch.
+ * the Hydrus sync (specs/16-hydrus-integration) and loaned media (specs/18-hydrus-loaned-media) need. Uses Node's
+ * global fetch.
  */
+import { HydrusFileFacts } from '../repository/hydrusFiles';
+import { HYDRUS_MIME_TYPES, isVideoType } from '../util/fileTypes';
 
 /* Service types from the Hydrus API docs, for the ones Mimi cares about. */
 const SERVICE_TYPES = {
@@ -10,16 +13,20 @@ const SERVICE_TYPES = {
     numericalRating: 6,
     likeDislikeRating: 7,
     trash: 14,
+    combinedLocalFileDomains: 21, // every local file domain, without the trash
 } as const;
 
-/* basic_permissions identifiers the sync needs. */
+/* basic_permissions identifiers Mimi needs. */
 const PERMISSIONS = {
+    importAndDeleteFiles: 1,
     editFileTags: 2,
     searchAndFetchFiles: 3,
     editFileRatings: 9,
 } as const;
 
 const DEFAULT_TIMEOUT_MS: number = 30_000;
+/* How long getFile waits for Hydrus to start answering. The body itself has no time limit, so a long video isn't cut off. */
+const FILE_HEADER_TIMEOUT_MS: number = 5000;
 
 interface HydrusService {
     key: string;
@@ -46,7 +53,19 @@ interface HydrusFileMetadata {
     storageTags: Map<string, string[]>; // current storage tags, by tag service key
     displayTags: Map<string, string[]>; // current display tags (siblings and parents applied), by tag service key
     ratings: Record<string, number | boolean | null>; // by rating service key
+    mime: string | null; // null when Hydrus has never seen the file
+    size: number | null;
+    width: number | null;
+    height: number | null;
 }
+
+type FileSort = 'imported' | 'random';
+
+type SearchOptions = {
+    tags: string[]; // Hydrus search terms, as Hydrus takes them
+    fileServiceKey?: string; // the domain to search; Hydrus's default when left out
+    sort: FileSort;
+};
 
 /* Tags to add and delete in one tag service. */
 type TagActions = { add?: string[], delete?: string[] };
@@ -57,6 +76,18 @@ interface HydrusClient {
     getMetadata(hashes: string[]): Promise<HydrusFileMetadata[]>;
     addTags(hash: string, actions: Record<string, TagActions>): Promise<void>;
     setRating(hashes: string[], serviceKey: string, value: number | boolean | null): Promise<void>;
+    /* Every matching file's hash, in the sort order. */
+    searchFiles(options: SearchOptions): Promise<string[]>;
+    /*
+     * Hydrus's answer for a file: 200, or 206 / 416 for a `range`. Waits at most timeoutMs (default 5 s) for the headers,
+     * and never for the body. `signal` aborts the request, body included. Throws HydrusRequestError(404) if Hydrus
+     * doesn't have the file.
+     */
+    getFile(hash: string, options?: { range?: string, signal?: AbortSignal, timeoutMs?: number }): Promise<Response>;
+    /* Copies files into a local file domain. */
+    migrateFiles(hashes: string[], fileServiceKey: string): Promise<void>;
+    /* Takes files out of a file domain. In Hydrus, leaving a file in no local domain sends it to the trash. */
+    deleteFiles(hashes: string[], fileServiceKey: string | null, reason: string): Promise<void>;
 }
 
 type HydrusClientSettings = { url: string, accessKey: string };
@@ -119,6 +150,8 @@ const currentTags = (byService: Record<string, any> | undefined, field: 'storage
     return result;
 }
 
+const numberOrNull = (value: unknown): number | null => typeof value === 'number' && Number.isFinite(value) ? value : null;
+
 const parseMetadata = (item: any): HydrusFileMetadata => ({
     hash: item.hash,
     known: item.file_id !== null && item.file_id !== undefined,
@@ -126,7 +159,27 @@ const parseMetadata = (item: any): HydrusFileMetadata => ({
     storageTags: currentTags(item.tags, 'storage_tags'),
     displayTags: currentTags(item.tags, 'display_tags'),
     ratings: item.ratings ?? {},
+    mime: typeof item.mime === 'string' ? item.mime : null,
+    size: numberOrNull(item.size),
+    width: numberOrNull(item.width),
+    height: numberOrNull(item.height),
 });
+
+/* Whether Hydrus has this file in a local file domain (not only in the trash, and not deleted). */
+const isInLocalDomain = (meta: HydrusFileMetadata | undefined, localFileDomains: Set<string>): boolean =>
+    !!meta && meta.known && meta.currentFileServices.some(key => localFileDomains.has(key));
+
+/* The facts Mimi stores about a Hydrus file, or null when it isn't a type Mimi supports (or Hydrus doesn't know it). */
+const fileFacts = (meta: HydrusFileMetadata | undefined): HydrusFileFacts | null => {
+    const extension = meta?.known && meta.mime ? HYDRUS_MIME_TYPES[meta.mime] : undefined;
+    if (!extension || meta.size === null) {
+        return null;
+    }
+    return { extension, isVideo: isVideoType(extension), width: meta.width, height: meta.height, size: meta.size };
+}
+
+/* Hydrus's file_sort_type values. */
+const SORT_TYPES: Record<FileSort, number> = { imported: 2, random: 4 };
 
 const parseService = (key: string, value: any): HydrusService => ({
     key,
@@ -246,10 +299,64 @@ const createHydrusClient = ({ url, accessKey }: HydrusClientSettings, { timeoutM
             }
             await request('POST', '/edit_ratings/set_rating', { hashes, rating_service_key: serviceKey, rating: value });
         },
+        async searchFiles({ tags, fileServiceKey, sort }: SearchOptions) {
+            const body = await request('GET', '/get_files/search_files', {
+                tags,
+                ...(fileServiceKey !== undefined ? { file_service_key: fileServiceKey } : {}),
+                file_sort_type: SORT_TYPES[sort],
+                file_sort_asc: false,
+                return_hashes: true,
+                return_file_ids: false,
+            });
+            return Array.isArray(body.hashes) ? body.hashes.filter(hash => typeof hash === 'string') : [];
+        },
+        async getFile(hash: string, { range, signal, timeoutMs: timeout = FILE_HEADER_TIMEOUT_MS }: { range?: string, signal?: AbortSignal, timeoutMs?: number } = {}) {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(new DOMException('timed out', 'TimeoutError')), timeout);
+            const signals = signal ? [controller.signal, signal] : [controller.signal];
+            let res: Response;
+            try {
+                res = await fetch(`${base}/get_files/file?${queryString({ hash })}`, {
+                    headers: { 'Hydrus-Client-API-Access-Key': accessKey, ...(range ? { Range: range } : {}) },
+                    signal: AbortSignal.any(signals),
+                });
+            } catch (err) {
+                const timedOut = controller.signal.aborted;
+                const reason = timedOut ? `timed out after ${timeout}ms` : (err as Error)?.message;
+                throw new HydrusUnreachableError(`Hydrus at ${base} couldn't be reached: ${reason}`);
+            } finally {
+                // the headers are in: from here only the caller's signal can stop the body
+                clearTimeout(timer);
+            }
+            if (res.ok || res.status === 416) {
+                return res;
+            }
+            if (res.status === 401 || res.status === 403 || res.status === 419) {
+                throw new HydrusAuthError(res.status, `Hydrus refused the access key: ${await errorText(res)}`);
+            }
+            throw new HydrusRequestError(res.status, `Hydrus answered ${res.status} to /get_files/file: ${await errorText(res)}`);
+        },
+        async migrateFiles(hashes: string[], fileServiceKey: string) {
+            if (hashes.length === 0) {
+                return;
+            }
+            await request('POST', '/add_files/migrate_files', { hashes, file_service_key: fileServiceKey });
+        },
+        async deleteFiles(hashes: string[], fileServiceKey: string | null, reason: string) {
+            if (hashes.length === 0) {
+                return;
+            }
+            await request('POST', '/add_files/delete_files', {
+                hashes,
+                ...(fileServiceKey !== null ? { file_service_key: fileServiceKey } : {}),
+                reason,
+            });
+        },
     };
 }
 
 export {
     createHydrusClient, HydrusClient, HydrusClientFactory, HydrusClientSettings, HydrusService, HydrusAccess,
     HydrusFileMetadata, TagActions, HydrusUnreachableError, HydrusAuthError, HydrusRequestError, SERVICE_TYPES, PERMISSIONS,
+    FileSort, SearchOptions, isInLocalDomain, fileFacts, FILE_HEADER_TIMEOUT_MS,
 };

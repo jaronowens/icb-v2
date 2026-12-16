@@ -101,7 +101,7 @@ describe('deleteMedia and purgeMediaRows', () => {
     it('removes every dependent row for the deleted media only, and keeps comparisons', async () => {
         assert.deepEqual(await dependents(db, target), ALL_ONE);
         const result = await deleteMedia(db, null, [target]);
-        assert.deepEqual(result, { deleted: [target], notFound: [] });
+        assert.deepEqual(result, { deleted: [target], notFound: [], skipped: [] });
         assert.deepEqual(await dependents(db, target), ALL_ZERO);
         assert.deepEqual(await dependents(db, other), ALL_ONE);
         // the partner stays in the deleted item's collection
@@ -158,7 +158,7 @@ describe('deleteMedia and purgeMediaRows', () => {
 
     it('reports unknown IDs in the order given, and de-duplicates', async () => {
         const result = await deleteMedia(db, null, [9999, other, target, 8888, target]);
-        assert.deepEqual(result, { deleted: [other, target], notFound: [9999, 8888] });
+        assert.deepEqual(result, { deleted: [other, target], notFound: [9999, 8888], skipped: [] });
         assert.equal((await listDeletedMedia(db)).length, 2);
     });
 
@@ -211,5 +211,20 @@ describe('parseDeleteBody', () => {
         for (const body of bad) {
             assert.throws(() => parseDeleteBody(body), (err: any) => err.status === 400, JSON.stringify(body));
         }
+    });
+});
+
+describe('deleteMedia with skipMounted', () => {
+    let db;
+    beforeEach(async () => { db = await createTestDb(); });
+    afterEach(async () => { await db.close(); });
+
+    it('with skipMounted, leaves rows with a local file alone and reports them', async () => {
+        const [mounted] = await insertTestMedia(db, 1);
+        const { lastID: unmounted } = await db.run(`INSERT INTO Media (type, isMounted, imageHash) VALUES ('Hydrus', 0, ?)`, ['c'.repeat(64)]);
+        const result = await deleteMedia(db, null, [mounted, unmounted, 9999], { skipMounted: true });
+        assert.deepEqual(result, { deleted: [unmounted], notFound: [9999], skipped: [mounted] });
+        assert.ok(await db.get('SELECT 1 FROM Media WHERE id = ?', [mounted]));
+        assert.equal(await db.get('SELECT 1 FROM DeletedMedia WHERE imageHash = (SELECT imageHash FROM Media WHERE id = ?)', [mounted]), undefined);
     });
 });

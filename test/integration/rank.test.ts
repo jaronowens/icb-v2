@@ -3,7 +3,7 @@ import request from 'supertest';
 import { createMultiUserApp, createTestApp, insertTagLink, bearer, tagsQuery } from '../helpers';
 import { FIXTURE_TAGS } from '../fixtures/tags';
 
-const NODE_KEYS = ['extension', 'height', 'id', 'imageHash', 'imageURL', 'isVideo', 'name', 'previewURL', 'source', 'tags', 'width'];
+const NODE_KEYS = ['extension', 'fileSource', 'height', 'id', 'imageHash', 'imageURL', 'isVideo', 'name', 'previewURL', 'source', 'tags', 'width'];
 const COMPARISON_KEYS = ['createdAt', 'id', 'left', 'result', 'right'];
 
 /* Asserts a 401 with the Bearer challenge. */

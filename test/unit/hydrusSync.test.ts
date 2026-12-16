@@ -1,7 +1,9 @@
 import * as assert from 'node:assert/strict';
 import { createTestDb, insertTestMedia, insertTagLink, insertTestUser } from '../helpers';
 import { FakeHydrus, HYDRUS_KEYS as K } from '../helpers/fakeHydrus';
-import { runSync, newReport } from '../../service/hydrusSync';
+import { runSync, newReport, syncNewRowsInTransaction } from '../../service/hydrusSync';
+import { upsertHydrusFiles, getHydrusFilesForMedia } from '../../repository/hydrusFiles';
+import { withTransaction } from '../../util/transaction';
 import { createHydrusSyncJob } from '../../service/hydrusSyncJob';
 import { HydrusConnection, getHydrusRecords, writeHydrusRecord } from '../../repository/hydrus';
 import { applyUserMediaChanges } from '../../service/userMediaService';
@@ -290,6 +292,61 @@ describe('hydrusSync', () => {
             assert.equal((await userRow(ids[0])).rating, 5, 'the edit landed after the batch');
             await sync();
             assert.equal(fake.ratingOf(hashes[0]), 5, 'and the next sync sends it');
+        });
+    });
+
+    describe('HydrusFiles (specs/18-hydrus-loaned-media)', () => {
+        const facts = { extension: 'png', isVideo: false, width: 1, height: 1, size: 1, inHydrus: true, seenAt: 0 };
+
+        it('refreshes the rows that exist, from every metadata read, and makes none', async () => {
+            await upsertHydrusFiles(db, [{ mediaID: ids[0], ...facts }, { mediaID: ids[1], ...facts }]);
+            fake.addFile(hashes[0], { mime: 'image/jpeg', width: 30, height: 40, bytes: Buffer.from('12345') });
+            fake.addFile(hashes[1], { domains: [K.trash] });
+            fake.addFile(hashes[2]);
+            await sync();
+            const rows = await getHydrusFilesForMedia(db, ids);
+            assert.deepEqual([...rows.keys()].sort(), [ids[0], ids[1]], 'only rows that had one');
+            const first = rows.get(ids[0]);
+            assert.deepEqual({ ...first, seenAt: 0 }, { mediaID: ids[0], extension: 'jpg', isVideo: false, width: 30, height: 40, size: 5, inHydrus: true, seenAt: 0 });
+            assert.ok(first.seenAt > 0);
+            assert.equal(rows.get(ids[1]).inHydrus, false, 'a file only in the trash is no longer in Hydrus');
+        });
+
+        it('marks a file Hydrus has never seen as gone, keeping its facts', async () => {
+            await upsertHydrusFiles(db, [{ mediaID: ids[0], ...facts }]);
+            await sync();
+            const row = (await getHydrusFilesForMedia(db, [ids[0]])).get(ids[0]);
+            assert.equal(row.inHydrus, false);
+            assert.equal(row.extension, 'png');
+        });
+
+        it('writes nothing to HydrusFiles in a dry run', async () => {
+            await upsertHydrusFiles(db, [{ mediaID: ids[0], ...facts }]);
+            fake.addFile(hashes[0], { domains: [K.trash] });
+            await sync({ dryRun: true });
+            assert.equal((await getHydrusFilesForMedia(db, [ids[0]])).get(ids[0]).inHydrus, true);
+        });
+
+        it('a pull-only sync copies Hydrus in and writes nothing to Hydrus', async () => {
+            fake.addFile(hashes[0], { tags: { [K.myTags]: ['cat'] }, ratings: { [K.score]: 3 } });
+            const metadata = new Map((await fake.client().getMetadata([hashes[0]])).map(meta => [meta.hash, meta]));
+            await withTransaction(db, () => syncNewRowsInTransaction(db, fake.client(), connection, new Set([K.myFiles, K.repository]),
+                [{ id: ids[0], imageHash: hashes[0] }], metadata));
+            assert.deepEqual(await mimiTags(ids[0]), ['cat']);
+            assert.equal((await userRow(ids[0])).rating, 3);
+            assert.equal(fake.callsTo('addTags').length + fake.callsTo('setRating').length, 0);
+            assert.ok((await getHydrusRecords(db, [ids[0]])).has(ids[0]), 'the first sync is recorded');
+        });
+
+        it('a pull-only sync throws, and rolls back, when it would write to Hydrus', async () => {
+            await insertTagLink(db, ids[0], 'mimi only');
+            fake.addFile(hashes[0], { tags: { [K.myTags]: ['cat'] } });
+            const metadata = new Map((await fake.client().getMetadata([hashes[0]])).map(meta => [meta.hash, meta]));
+            await assert.rejects(withTransaction(db, () => syncNewRowsInTransaction(db, fake.client(), connection, new Set([K.myFiles]),
+                [{ id: ids[0], imageHash: hashes[0] }], metadata)), /pull-only/);
+            assert.deepEqual(await mimiTags(ids[0]), ['mimi only']);
+            assert.equal((await getHydrusRecords(db, [ids[0]])).size, 0);
+            assert.equal(fake.callsTo('addTags').length, 0);
         });
     });
 });

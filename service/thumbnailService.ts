@@ -11,6 +11,12 @@ sharp.cache(false);
 type ThumbnailPriority = Priority;
 
 /*
+ * Where a thumbnail's image comes from: a file path, or a loader that fetches the bytes (a loaned file from Hydrus,
+ * specs/18-hydrus-loaned-media). A loader's failure counts as a read failure.
+ */
+type ThumbnailSource = string | (() => Promise<Buffer>);
+
+/*
  * Why a thumbnail couldn't be made: the source couldn't be read (missing file, disconnected drive), sharp couldn't decode
  * it, or its media was deleted (see remove).
  */
@@ -35,7 +41,7 @@ type ThumbnailService = {
      * being made share its promise. Rejects with a ThumbnailError for read and decode failures; other errors (writing
      * the cache) pass through as they are.
      */
-    ensure(hex: string, size: number, source: string, priority: ThumbnailPriority): Promise<string>;
+    ensure(hex: string, size: number, source: ThumbnailSource, priority: ThumbnailPriority): Promise<string>;
     /**
      * For deleted media (specs/17-media-deletion): refuses `hex` from now on (ensure rejects with kind 'removed'), waits
      * for any thumbnail of it being made, then deletes its thumbnail for every size. A missing file is fine.
@@ -118,7 +124,7 @@ const createThumbnailService = ({ dir, concurrency = concurrencyFromEnv(), renam
     const pathFor = (hex: string, size: number): string => path.join(root, thumbnailRelativePath(hex, size));
 
     /* Reads the source, makes the thumbnail into a temp file next to the final one, and renames it into place. */
-    const generate = async (hex: string, size: number, source: string): Promise<string> => {
+    const generate = async (hex: string, size: number, source: ThumbnailSource): Promise<string> => {
         const final = pathFor(hex, size);
         // deleted while this waited for a slot: remove() is waiting for this promise, so don't make work for it
         if (removed.has(hex)) {
@@ -129,11 +135,12 @@ const createThumbnailService = ({ dir, concurrency = concurrencyFromEnv(), renam
             return final;
         }
 
+        const name = typeof source === 'string' ? source : hex;
         let buffer: Buffer;
         try {
-            buffer = await fs.readFile(source);
+            buffer = typeof source === 'string' ? await fs.readFile(source) : await source();
         } catch (err) {
-            throw new ThumbnailError('read', `Could not read ${source}: ${err.message}`, { cause: err });
+            throw new ThumbnailError('read', `Could not read ${name}: ${err.message}`, { cause: err });
         }
 
         let output: Buffer;
@@ -151,7 +158,7 @@ const createThumbnailService = ({ dir, concurrency = concurrencyFromEnv(), renam
                 .webp({ quality: 80 })
                 .toBuffer();
         } catch (err) {
-            throw new ThumbnailError('decode', `Could not decode ${source}: ${err.message}`, { cause: err });
+            throw new ThumbnailError('decode', `Could not decode ${name}: ${err.message}`, { cause: err });
         }
 
         // written beside the final file and renamed into place, so a half-written thumbnail is never served
@@ -176,7 +183,7 @@ const createThumbnailService = ({ dir, concurrency = concurrencyFromEnv(), renam
         }
     };
 
-    const ensure = (hex: string, size: number, source: string, priority: ThumbnailPriority): Promise<string> => {
+    const ensure = (hex: string, size: number, source: ThumbnailSource, priority: ThumbnailPriority): Promise<string> => {
         // callers validate first, so this is a programming error rather than a bad request
         if (!THUMBNAIL_SIZES.includes(size) || !HEX_PATTERN.test(hex)) {
             return Promise.reject(new Error(`Invalid thumbnail request: ${hex}-${size}`));
@@ -216,5 +223,5 @@ const createThumbnailService = ({ dir, concurrency = concurrencyFromEnv(), renam
 
 export {
     createThumbnailService, thumbnailDimensions, orientedSize, concurrencyFromEnv,
-    ThumbnailError, ThumbnailErrorKind, ThumbnailService, ThumbnailPriority,
+    ThumbnailError, ThumbnailErrorKind, ThumbnailService, ThumbnailPriority, ThumbnailSource,
 };

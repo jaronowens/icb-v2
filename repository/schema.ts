@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 
 /* Schema version, stored in PRAGMA user_version. Bump it and add an entry to `migrations` to change the schema. */
-const CURRENT_VERSION: number = 3;
+const CURRENT_VERSION: number = 4;
 
 /*
  * Stored in PRAGMA application_id by migration 1. Databases from before the schema reset (specs/cleanup) don't have it,
@@ -232,6 +232,21 @@ const migrations: Record<number, (db) => Promise<void>> = {
             extension TEXT,
             tags TEXT NOT NULL DEFAULT '[]')`);
         await db.run('CREATE INDEX idx_deletedmedia_deletedAt ON DeletedMedia(deletedAt)');
+    },
+    4: async (db) => {
+        // Loaned media (specs/18-hydrus-loaned-media): the facts Mimi needs to describe a Media row whose file comes from
+        // Hydrus, without asking Hydrus. extension is one of Mimi's supported types, from Hydrus's mime type. inHydrus is
+        // whether the file was in a Hydrus local file domain (not only the trash) when Mimi last read it, at seenAt. The
+        // row stays after the file is bought, so the Media row falls back to Hydrus if its local file goes away.
+        await db.run(`CREATE TABLE HydrusFiles (
+            mediaID INTEGER PRIMARY KEY REFERENCES Media(id),
+            extension TEXT NOT NULL,
+            isVideo BOOL NOT NULL,
+            width INTEGER,
+            height INTEGER,
+            size INTEGER NOT NULL,
+            inHydrus BOOL NOT NULL,
+            seenAt INTEGER NOT NULL)`);
     },
 };
 

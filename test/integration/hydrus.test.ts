@@ -47,7 +47,7 @@ describe('/hydrus', () => {
             const res = await connect().expect(201);
             assert.deepEqual(res.body, {
                 url: 'http://localhost:45869', userID: aliceID, tagServices: [K.myTags, K.downloaderTags], pushTagService: K.myTags,
-                ratingService: K.score, reactionService: K.favorites, hasAccessKey: true,
+                ratingService: K.score, reactionService: K.favorites, hasAccessKey: true, importDirectory: null,
                 state: 'connected', hydrusVersion: 693, apiVersion: 96, missingPermissions: [],
             });
             assert.deepEqual(fake.settings.at(-1), { url: 'http://localhost:45869', accessKey: KEY });
@@ -109,8 +109,13 @@ describe('/hydrus', () => {
         it('saves with missing permissions but reports them, and refuses to sync until they\'re given', async () => {
             fake.permissions = [3];
             const res = await connect().expect(201);
-            assert.deepEqual(res.body.missingPermissions, ['edit file tags', 'edit file ratings']);
+            assert.deepEqual(res.body.missingPermissions, ['edit file tags', 'edit file ratings', 'import and delete files']);
             await request(app).post('/hydrus/sync').set(as(ALICE)).send({}).expect(400, /missing permissions/);
+            // the file actions' permission isn't needed to sync
+            fake.permissions = [2, 3, 9];
+            assert.deepEqual((await request(app).get('/hydrus').set(as(ALICE)).expect(200)).body.missingPermissions, ['import and delete files']);
+            await request(app).post('/hydrus/sync').set(as(ALICE)).send({ dryRun: true }).expect(202);
+            await app.locals.hydrusSync.whenIdle();
             fake.permissions = [];
             fake.permitsEverything = true;
             await request(app).post('/hydrus/sync').set(as(ALICE)).send({ dryRun: true }).expect(202);

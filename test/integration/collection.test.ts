@@ -305,7 +305,7 @@ describe('/collection in multi-user mode', () => {
                     assert.equal(body.mediaCount, 2);
                     assert.deepEqual(body.media[1], {
                         id: goneID, name: null, width: null, height: null, extension: null, isVideo: null, source: null,
-                        tags: body.media[1].tags, imageURL: null, imageHash: body.media[1].imageHash, previewURL: null,
+                        tags: body.media[1].tags, imageURL: null, imageHash: body.media[1].imageHash, previewURL: null, fileSource: null,
                     });
                     assert.match(body.media[0].previewURL, THUMBNAIL_URL);
                     assert.equal(body.coverMediaID, goneID);

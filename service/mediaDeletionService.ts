@@ -7,18 +7,18 @@
  */
 import createError from 'http-errors';
 import { getExistingMediaIDs, deleteCollectionLinksForMedia, clearCoversForMedia } from '../repository/collections';
-import { getDeletionSnapshots, deleteMediaTagsForMedia, deleteMediaRows, getMediaByHash, insertMedia, mountMedia } from '../repository/media';
+import { getDeletionSnapshots, deleteMediaTagsForMedia, deleteMediaRows, getMediaByHash, getMountedMediaIDs, insertMedia, mountMedia } from '../repository/media';
 import { insertDeletedMedia, listDeletedMedia, deleteDeletedMedia } from '../repository/deletedMedia';
 import { getLocalNodesByHash, linkLocalNodesByHash } from '../repository/local';
+import { deleteHydrusFilesForMedia } from '../repository/hydrusFiles';
 import { deleteUserDataForMedia } from './userMediaService';
 import { withTransaction } from '../util/transaction';
 import { absoluteURL } from '../util/requestURL';
 import { parseHash } from '../util/queryParams';
-import { parseBody } from '../util/body';
+import { parseBody, parseMediaIDList } from '../util/body';
 
 /* Most IDs one DELETE /media takes. */
 const MAX_DELETE_BATCH: number = 500;
-const MAX_REPORTED_BAD_IDS: number = 20;
 
 /* The parts of the thumbnail service deleting and restoring use (see service/thumbnailService.ts). */
 type ThumbnailCache = {
@@ -37,7 +37,7 @@ type DeletedEntry = {
 
 /**
  * Removes Media rows and every row that depends on them: collection links and covers, tag links, every user's data,
- * app data and the Hydrus record. Comparisons are kept (specs/15-tag-ranking), and their users are marked stale.
+ * app data, the Hydrus record and the Hydrus file facts (HydrusFiles, specs/18-hydrus-loaned-media). Comparisons are kept (specs/15-tag-ranking), and their users are marked stale.
  * Local.mediaID becomes NULL through ON DELETE SET NULL. Doesn't blacklist anything: merges call this directly.
  * Runs inside the caller's transaction and never opens its own (withTransaction calls queue rather than nest).
  * Every ID must name a Media row; deleteMedia filters out the ones that don't.
@@ -52,6 +52,7 @@ const purgeMediaRows = async (db, ids: number[], now: number = Date.now()): Prom
     for (const id of ids) {
         await deleteUserDataForMedia(db, id);
     }
+    await deleteHydrusFilesForMedia(db, ids);
     await deleteMediaRows(db, ids);
 }
 
@@ -59,13 +60,19 @@ const purgeMediaRows = async (db, ids: number[], now: number = Date.now()): Prom
  * Deletes media and blacklists their hashes, in one transaction. IDs with no Media row are skipped and returned in
  * `notFound`, in the order given; `deleted` keeps that order too. After the commit, each deleted row's thumbnails are
  * removed from the cache; a failure there is logged and doesn't fail the delete. `thumbnails` may be null (no cache).
+ * With `skipMounted`, rows with a local file are left alone and returned in `skipped`, checked inside the same
+ * transaction: the Hydrus trash action (specs/18-hydrus-loaned-media) must never delete something on disk.
  */
-const deleteMedia = async (db, thumbnails: ThumbnailCache | null, ids: number[]): Promise<{ deleted: number[], notFound: number[] }> => {
+const deleteMedia = async (
+    db, thumbnails: ThumbnailCache | null, ids: number[], { skipMounted = false }: { skipMounted?: boolean } = {},
+): Promise<{ deleted: number[], notFound: number[], skipped: number[] }> => {
     const unique = [...new Set(ids)];
-    const { deleted, notFound, hashes } = await withTransaction(db, async () => {
+    const { deleted, notFound, skipped, hashes } = await withTransaction(db, async () => {
         const existing = await getExistingMediaIDs(db, unique);
-        const deleted = unique.filter(id => existing.has(id));
+        const mounted = skipMounted ? await getMountedMediaIDs(db, unique) : new Set<number>();
+        const deleted = unique.filter(id => existing.has(id) && !mounted.has(id));
         const notFound = unique.filter(id => !existing.has(id));
+        const skipped = unique.filter(id => mounted.has(id));
         const snapshots = await getDeletionSnapshots(db, deleted);
         const now = Date.now();
         await purgeMediaRows(db, deleted, now);
@@ -76,7 +83,7 @@ const deleteMedia = async (db, thumbnails: ThumbnailCache | null, ids: number[])
             extension: row.extension,
             tags: row.tags,
         })));
-        return { deleted, notFound, hashes: snapshots.map(row => row.imageHash) };
+        return { deleted, notFound, skipped, hashes: snapshots.map(row => row.imageHash) };
     });
     if (thumbnails) {
         for (const hash of hashes) {
@@ -87,29 +94,14 @@ const deleteMedia = async (db, thumbnails: ThumbnailCache | null, ids: number[])
             }
         }
     }
-    return { deleted, notFound };
+    return { deleted, notFound, skipped };
 }
 
 /**
  * The body of DELETE /media: `{ "media": number[] }`, 1 to MAX_DELETE_BATCH positive integers. Returns them without
  * duplicates, in the order given. Throws a 400 for anything else.
  */
-const parseDeleteBody = (raw: unknown): number[] => {
-    const body = parseBody(raw, ['media']);
-    const media = body.media;
-    if (!Array.isArray(media) || media.length === 0) {
-        throw createError(400, 'media must be a non-empty array of media IDs');
-    }
-    if (media.length > MAX_DELETE_BATCH) {
-        throw createError(400, `media can list at most ${MAX_DELETE_BATCH} IDs; got ${media.length}`);
-    }
-    const bad = media.filter(id => typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1);
-    if (bad.length > 0) {
-        const shown = bad.slice(0, MAX_REPORTED_BAD_IDS).map(id => JSON.stringify(id)).join(', ');
-        throw createError(400, `media IDs must be positive integers; got ${shown}${bad.length > MAX_REPORTED_BAD_IDS ? ', ...' : ''}`);
-    }
-    return [...new Set(media as number[])];
-}
+const parseDeleteBody = (raw: unknown): number[] => parseMediaIDList(parseBody(raw, ['media']).media, MAX_DELETE_BATCH);
 
 /* The blacklist, newest first, each entry with its snapshot and the files with its hash still on disk. */
 const listDeleted = async (db): Promise<DeletedEntry[]> => {

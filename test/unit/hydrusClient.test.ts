@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import * as http from 'node:http';
 import { AddressInfo } from 'node:net';
 import {
-    createHydrusClient, HydrusAuthError, HydrusRequestError, HydrusUnreachableError,
+    createHydrusClient, HydrusAuthError, HydrusRequestError, HydrusUnreachableError, fileFacts, isInLocalDomain, HydrusFileMetadata,
 } from '../../service/hydrusClient';
 
 const KEY = 'a'.repeat(64);
@@ -124,7 +124,8 @@ describe('hydrusClient', () => {
         assert.deepEqual([...metadata[0].storageTags], [['my-tags', ['cat', 'dog']], ['dl-tags', []]]);
         assert.deepEqual(metadata[0].displayTags.get('my-tags'), ['cat', 'dog', 'animal']);
         assert.deepEqual(metadata[0].ratings, { score: 3, favorites: null });
-        assert.deepEqual(metadata[1], { hash: 'h2', known: false, currentFileServices: [], storageTags: new Map(), displayTags: new Map(), ratings: {} });
+        assert.deepEqual(metadata[1], { hash: 'h2', known: false, currentFileServices: [], storageTags: new Map(), displayTags: new Map(), ratings: {},
+            mime: null, size: null, width: null, height: null });
     });
 
     it('makes no request for an empty list of hashes', async () => {
@@ -195,5 +196,134 @@ describe('hydrusClient', () => {
         await stub.close();
         stub = null;
         await assert.rejects(createHydrusClient({ url, accessKey: KEY }).getServices(), HydrusUnreachableError);
+    });
+
+    it('reads the file facts in metadata', async () => {
+        stub = await startStub(() => ({
+            body: { metadata: [{ file_id: 1, hash: 'h1', mime: 'image/jpeg', size: 300, width: 10, height: 20, ext: '.jpg' }] },
+        }));
+        const [meta] = await createHydrusClient({ url: stub.url, accessKey: KEY }).getMetadata(['h1']);
+        assert.deepEqual({ mime: meta.mime, size: meta.size, width: meta.width, height: meta.height },
+            { mime: 'image/jpeg', size: 300, width: 10, height: 20 });
+    });
+
+    it('searches with JSON tags, a domain and a sort, asking for hashes only', async () => {
+        stub = await startStub(() => ({ body: { hashes: ['b', 'a'] } }));
+        const client = createHydrusClient({ url: stub.url, accessKey: KEY });
+        assert.deepEqual(await client.searchFiles({ tags: ['system:everything', 'cat'], fileServiceKey: 'repo', sort: 'imported' }), ['b', 'a']);
+        const query = stub.seen[0].query;
+        assert.equal(stub.seen[0].path, '/get_files/search_files');
+        assert.deepEqual(JSON.parse(query.get('tags')), ['system:everything', 'cat']);
+        assert.equal(query.get('file_service_key'), 'repo');
+        assert.equal(query.get('file_sort_type'), '2');
+        assert.equal(query.get('file_sort_asc'), 'false');
+        assert.equal(query.get('return_hashes'), 'true');
+        assert.equal(query.get('return_file_ids'), 'false');
+
+        await client.searchFiles({ tags: ['x'], sort: 'random' });
+        assert.equal(stub.seen[1].query.get('file_sort_type'), '4');
+        assert.equal(stub.seen[1].query.has('file_service_key'), false);
+    });
+
+    it('posts migrate and delete, and skips empty lists', async () => {
+        stub = await startStub(() => ({ body: null }));
+        const client = createHydrusClient({ url: stub.url, accessKey: KEY });
+        await client.migrateFiles(['h1'], 'my-files');
+        await client.deleteFiles(['h1', 'h2'], 'repo', 'Trashed from Mimi');
+        await client.deleteFiles(['h3'], null, 'why');
+        await client.migrateFiles([], 'my-files');
+        await client.deleteFiles([], 'repo', 'r');
+        assert.equal(stub.seen.length, 3);
+        assert.deepEqual([stub.seen[0].path, stub.seen[0].body], ['/add_files/migrate_files', { hashes: ['h1'], file_service_key: 'my-files' }]);
+        assert.deepEqual([stub.seen[1].path, stub.seen[1].body], ['/add_files/delete_files', { hashes: ['h1', 'h2'], file_service_key: 'repo', reason: 'Trashed from Mimi' }]);
+        assert.deepEqual(stub.seen[2].body, { hashes: ['h3'], reason: 'why' });
+    });
+
+    describe('getFile', () => {
+        let server: http.Server;
+        let url: string;
+        let seen: http.IncomingHttpHeaders[];
+        const BYTES = Buffer.from('0123456789');
+        /* Answers /get_files/file: 404 for hash "gone", headers then a body that trickles in for "slow", headers after 500 ms for "late". */
+        beforeEach(async () => {
+            seen = [];
+            server = http.createServer((req, res) => {
+                seen.push(req.headers);
+                const hash = new URL(req.url, 'http://stub').searchParams.get('hash');
+                if (hash === 'gone') {
+                    res.writeHead(404, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ error: 'The client does not have this file!' }));
+                } else if (hash === 'late') {
+                    setTimeout(() => { res.writeHead(200); res.end('x'); }, 500);
+                } else if (hash === 'slow') {
+                    res.writeHead(200, { 'Content-Type': 'video/mp4' });
+                    res.write('a');
+                    setTimeout(() => res.end('b'), 150);
+                } else if (req.headers.range === 'bytes=2-4') {
+                    res.writeHead(206, { 'Content-Type': 'image/png', 'Content-Range': 'bytes 2-4/10', 'Accept-Ranges': 'bytes' });
+                    res.end(BYTES.subarray(2, 5));
+                } else {
+                    res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': String(BYTES.length) });
+                    res.end(BYTES);
+                }
+            });
+            await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+            url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+        });
+        afterEach(async () => {
+            server.closeAllConnections();
+            await new Promise<void>(resolve => server.close(() => resolve()));
+        });
+
+        it('returns the file, sending the key and forwarding Range', async () => {
+            const client = createHydrusClient({ url, accessKey: KEY });
+            const full = await client.getFile('h1');
+            assert.equal(full.status, 200);
+            assert.equal(full.headers.get('content-type'), 'image/png');
+            assert.deepEqual(Buffer.from(await full.arrayBuffer()), BYTES);
+            assert.equal(seen[0]['hydrus-client-api-access-key'], KEY);
+            assert.equal(seen[0].range, undefined);
+
+            const part = await client.getFile('h1', { range: 'bytes=2-4' });
+            assert.equal(part.status, 206);
+            assert.equal(part.headers.get('content-range'), 'bytes 2-4/10');
+            assert.equal(await part.text(), '234');
+        });
+
+        it('times out waiting for headers, but not while the body arrives', async () => {
+            const client = createHydrusClient({ url, accessKey: KEY });
+            await assert.rejects(client.getFile('late', { timeoutMs: 50 }),
+                (err: any) => err instanceof HydrusUnreachableError && /timed out/.test(err.message));
+            const slow = await client.getFile('slow', { timeoutMs: 50 });
+            assert.equal(await slow.text(), 'ab');
+        });
+
+        it('turns a missing file into a 404 request error', async () => {
+            await assert.rejects(createHydrusClient({ url, accessKey: KEY }).getFile('gone'),
+                (err: any) => err instanceof HydrusRequestError && err.status === 404 && /does not have this file/.test(err.message));
+        });
+
+        it('aborts with the caller\'s signal', async () => {
+            const controller = new AbortController();
+            const res = await createHydrusClient({ url, accessKey: KEY }).getFile('slow', { signal: controller.signal });
+            controller.abort();
+            await assert.rejects(res.text());
+        });
+    });
+
+    it('describes supported files and tells which are in a local domain', () => {
+        const meta = (mime: string | null, known = true): HydrusFileMetadata => ({
+            hash: 'h', known, currentFileServices: ['my-files', 'trash'], storageTags: new Map(), displayTags: new Map(), ratings: {},
+            mime, size: 5, width: 1, height: 2,
+        });
+        assert.deepEqual(fileFacts(meta('image/jpeg')), { extension: 'jpg', isVideo: false, width: 1, height: 2, size: 5 });
+        assert.deepEqual(fileFacts(meta('video/webm')), { extension: 'webm', isVideo: true, width: 1, height: 2, size: 5 });
+        assert.equal(fileFacts(meta('image/apng')), null);
+        assert.equal(fileFacts(meta(null)), null);
+        assert.equal(fileFacts(meta('image/png', false)), null);
+        assert.equal(fileFacts(undefined), null);
+        assert.equal(isInLocalDomain(meta('image/png'), new Set(['my-files'])), true);
+        assert.equal(isInLocalDomain(meta('image/png'), new Set(['repo'])), false);
+        assert.equal(isInLocalDomain(meta('image/png', false), new Set(['my-files'])), false);
     });
 });
