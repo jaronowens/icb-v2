@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { IDLE_STATUS } from '../service/jobStatus';
+import type { ServerStatus } from '../api-types/status';
 
 const router = Router();
 
@@ -10,7 +11,7 @@ router.get('/', (req, res) => {
         perceptualHashing: req.app.locals.perceptualHashing?.status() ?? IDLE_STATUS,
         thumbnails: req.app.locals.thumbnailJob?.status() ?? IDLE_STATUS,
         hydrusSync: req.app.locals.hydrusSync?.status() ?? IDLE_STATUS,
-    });
+    } satisfies ServerStatus);
 });
 
 export default router;

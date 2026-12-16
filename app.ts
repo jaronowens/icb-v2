@@ -28,8 +28,10 @@ import { thumbnailFallback } from './routes/thumbnails';
 import { requestBase } from './util/requestURL';
 import { createHydrusClient, HydrusClientFactory } from './service/hydrusClient';
 import { createHydrusSyncJob, HydrusSyncJob } from './service/hydrusSyncJob';
+import type { ApiError, ServerStatus } from './api-types/status';
 
-type DbStatus = 'starting' | 'ready' | 'failed';
+/* GET /status reports it (api-types/status.ts). */
+type DbStatus = ServerStatus['database'];
 
 type AppOptions = {
   db: Database | Promise<Database>,
@@ -169,7 +171,7 @@ function createApp({ db, directories, ready, perceptualHashing, thumbnails, thum
       res.locals.error = isDevelopment ? err : {};
       return res.render('error');
     }
-    res.json({ error: err.message, ...(isDevelopment ? { stack: err.stack } : {}) });
+    res.json({ error: err.message, ...(isDevelopment ? { stack: err.stack } : {}) } satisfies ApiError);
   });
 
   return app;

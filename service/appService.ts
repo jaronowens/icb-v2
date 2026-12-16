@@ -6,6 +6,7 @@
  */
 import createError from 'http-errors';
 import { AppMediaChange, InstalledApp } from '../entity/userData';
+import type { AppMediaByID, AppMediaPage, AppDocument, AppDocumentKey } from '../api-types/apps';
 import { CurrentUser } from '../entity/user';
 import {
     UserAppRow, getUserApps, getUserApp, insertUserApp, updateUserApp, deleteUserApp, getNextUserAppPosition,
@@ -213,7 +214,7 @@ const parseWholeNumberParam = (raw: string, name: string, min: number): number =
  * a 400 for an id that names no Media row. Without: `{ items, next }`, a page of up to `limit` (default 500, max 5,000)
  * entries after the media ID `after`; `next` is the last ID returned if there may be more, else null.
  */
-const getAppMedia = async (db, user: CurrentUser, rawAppID: unknown, query: unknown) => {
+const getAppMedia = async (db, user: CurrentUser, rawAppID: unknown, query: unknown): Promise<AppMediaByID | AppMediaPage> => {
     const appID = parseAppID(rawAppID);
     const params = parseQuery(query, ['ids', 'limit', 'after']);
     if (params.ids !== undefined) {
@@ -391,7 +392,7 @@ const patchAppMedia = async (db, user: CurrentUser, rawAppID: unknown, body: unk
 /* Documents */
 
 /* The caller's document keys for an app, sorted, optionally only those starting with ?prefix=. */
-const listDocuments = async (db, user: CurrentUser, rawAppID: unknown, query: unknown) => {
+const listDocuments = async (db, user: CurrentUser, rawAppID: unknown, query: unknown): Promise<AppDocumentKey[]> => {
     const appID = parseAppID(rawAppID);
     const { prefix } = parseQuery(query, ['prefix']);
     if (prefix !== undefined && !PREFIX_PATTERN.test(prefix)) {
@@ -400,7 +401,7 @@ const listDocuments = async (db, user: CurrentUser, rawAppID: unknown, query: un
     return listAppDocuments(db, user.id, appID, prefix ?? '');
 }
 
-const getDocument = async (db, user: CurrentUser, rawAppID: unknown, rawKey: unknown) => {
+const getDocument = async (db, user: CurrentUser, rawAppID: unknown, rawKey: unknown): Promise<AppDocument> => {
     const appID = parseAppID(rawAppID);
     const key = parseDocumentKey(rawKey);
     const row = await getAppDocument(db, user.id, appID, key);
@@ -411,7 +412,7 @@ const getDocument = async (db, user: CurrentUser, rawAppID: unknown, rawKey: unk
 }
 
 /** Creates or replaces a document. `value` is any JSON value, but not undefined (no body was sent). */
-const putDocument = async (db, user: CurrentUser, rawAppID: unknown, rawKey: unknown, value: unknown) => {
+const putDocument = async (db, user: CurrentUser, rawAppID: unknown, rawKey: unknown, value: unknown): Promise<{ created: boolean, document: AppDocument }> => {
     const appID = parseAppID(rawAppID);
     const key = parseDocumentKey(rawKey);
     if (value === undefined) {

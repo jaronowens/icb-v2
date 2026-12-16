@@ -16,6 +16,7 @@ import { withTransaction } from '../util/transaction';
 import { absoluteURL } from '../util/requestURL';
 import { parseHash } from '../util/queryParams';
 import { parseBody, parseMediaIDList } from '../util/body';
+import type { DeletedMedia, RestoreMediaResponse } from '../api-types/media';
 
 /* Most IDs one DELETE /media takes. */
 const MAX_DELETE_BATCH: number = 500;
@@ -26,14 +27,8 @@ type ThumbnailCache = {
     allow(hex: string): void;
 };
 
-type DeletedEntry = {
-    imageHash: string,
-    deletedAt: number,
-    name: string | null,
-    extension: string | null,
-    tags: string[],
-    files: { imageURL: string }[],
-};
+/* One entry of GET /media/deleted: a wire type, in api-types/media.ts. */
+type DeletedEntry = DeletedMedia;
 
 /**
  * Removes Media rows and every row that depends on them: collection links and covers, tag links, every user's data,

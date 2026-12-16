@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import createError from 'http-errors';
 import jwt from 'jsonwebtoken';
 import { CurrentUser, UserProfile, UserRow } from '../entity/user';
+import type { LoginResponse, NewUser } from '../api-types/user';
 import { getSetting, setSetting } from '../repository/settings';
 import {
     DEFAULT_USERNAME, countUsers, getUserByID, getUserByUsername, insertUser, updateDisplayName, updatePinHash,
@@ -99,7 +100,7 @@ const getJwtSecret = (db): Promise<string> => {
 }
 
 /* Checks the username and PIN, and returns a token with the user's profile. Every failure is the same 401. */
-const login = async (db, body: unknown): Promise<{ token: string } & Omit<UserProfile, 'hasPin'>> => {
+const login = async (db, body: unknown): Promise<LoginResponse> => {
     const fields = parseBody(body, ['username', 'pin']);
     const username = parseUsername(fields.username);
     const pin = parsePin(fields.pin);
@@ -161,7 +162,7 @@ const isConstraintError = (err: unknown): boolean => (err as { code?: string })?
  * whether the username is taken (409). In single-user mode, signing up would lock the default user out unless it
  * has a PIN to log in with, so that's required first.
  */
-const createUser = async (db, body: unknown): Promise<Omit<UserProfile, 'hasPin'>> => {
+const createUser = async (db, body: unknown): Promise<NewUser> => {
     const fields = parseBody(body, ['username', 'pin', 'displayName']);
     const username = parseUsername(fields.username);
     const pin = parsePin(fields.pin);

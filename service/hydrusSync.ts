@@ -15,46 +15,16 @@ import { planItem, mimiForm, ratingFromHydrus, reactionFromHydrus, reactionToHyd
 import { setMediaTagsInTransaction } from './tagService';
 import { writeUserMediaInTransaction } from './userMediaService';
 import { withTransaction } from '../util/transaction';
+import type { HydrusSyncTotals, HydrusSyncItem, HydrusSyncReport } from '../api-types/hydrus';
 
 const BATCH_SIZE: number = 100;
 
 type SyncOptions = { dryRun: boolean, mediaIDs?: number[] };
 
-type SyncTotals = {
-    checked: number;
-    linked: number;
-    mimiTagsAdded: number;
-    mimiTagsRemoved: number;
-    hydrusTagsAdded: number;
-    hydrusTagsRemoved: number;
-    mimiRatingsChanged: number; // rating and reaction values Mimi took from Hydrus
-    hydrusRatingsChanged: number; // rating and reaction values Hydrus took from Mimi
-    conflicts: number;
-    skippedItems: number;
-};
-
-type ValueChange<T> = { from: T | null, to: T | null };
-
-type SyncItem = {
-    mediaID: number;
-    hash: string;
-    mimi?: { tagsAdded: string[], tagsRemoved: string[], rating?: ValueChange<number>, reaction?: ValueChange<Reaction> };
-    hydrus?: { tags: Record<string, TagActions>, rating?: ValueChange<number>, reaction?: ValueChange<Reaction> };
-    conflicts?: string[]; // "tag:<name>", "rating" or "reaction"
-    skipped?: string; // why the item, or one of its values, wasn't synced
-};
-
-type SyncReport = {
-    dryRun: boolean;
-    state: 'running' | 'done' | 'failed';
-    startedAt: number;
-    finishedAt: number | null;
-    error?: string;
-    totals: SyncTotals;
-    items: SyncItem[];
-    skippedTags: { mediaID: number, serviceKey: string, tag: string }[];
-    displayOnlyTags: number;
-};
+/* What a sync reports (GET /hydrus/sync): wire types, in api-types/hydrus.ts. */
+type SyncTotals = HydrusSyncTotals;
+type SyncItem = HydrusSyncItem;
+type SyncReport = HydrusSyncReport;
 
 const emptyTotals = (): SyncTotals => ({
     checked: 0, linked: 0, mimiTagsAdded: 0, mimiTagsRemoved: 0, hydrusTagsAdded: 0, hydrusTagsRemoved: 0,

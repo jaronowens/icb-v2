@@ -3,6 +3,7 @@ import createError from 'http-errors';
 import { searchMediaNodes, getMediaDetail, getUnmountedMediaNodes, addLocalFile, updateMediaTags } from '../service/mediaService';
 import { deleteMedia, parseDeleteBody, listDeleted, restoreHash } from '../service/mediaDeletionService';
 import { authenticate, parseId } from './middleware';
+import type { AddMediaResponse, BlacklistedMediaError, DeleteMediaResponse, RestoreMediaResponse } from '../api-types/media';
 
 // Every route here sits behind requireDatabase (see app.ts), so startup sync has finished before any of them run.
 // Handlers are async and let errors through: Express 5 sends a rejected promise to the error handler in app.ts.
@@ -68,7 +69,7 @@ router.delete('/deleted/:hash', authenticate, async (req, res) => {
     if (created) {
         req.app.locals.perceptualHashing?.trigger();
     }
-    res.json({ imageHash, mediaID });
+    res.json({ imageHash, mediaID } satisfies RestoreMediaResponse);
 });
 
 /* GET one media item, mounted or not, with every file behind it. Takes only ?include= and ?apps=, as GET /media does. */
@@ -94,7 +95,7 @@ router.post('/', authenticate, async (req, res) => {
         res.status(409).json({
             error: `This file's media was deleted (hash ${result.imageHash}). Restore it with DELETE /media/deleted/${result.imageHash}`,
             imageHash: result.imageHash,
-        });
+        } satisfies BlacklistedMediaError);
         return;
     }
     const { id, created } = result;
@@ -102,7 +103,7 @@ router.post('/', authenticate, async (req, res) => {
     if (created) {
         req.app.locals.perceptualHashing?.trigger();
     }
-    res.status(created ? 201 : 200).json({ id });
+    res.status(created ? 201 : 200).json({ id } satisfies AddMediaResponse);
 });
 
 /*
@@ -138,7 +139,7 @@ router.delete('/', authenticate, async (req, res) => {
     const ids = parseDeleteBody(req.body);
     const db = await req.app.locals.db;
     const { deleted, notFound } = await deleteMedia(db, req.app.locals.thumbnails ?? null, ids);
-    res.json({ deleted, notFound });
+    res.json({ deleted, notFound } satisfies DeleteMediaResponse);
 });
 
 export default router;

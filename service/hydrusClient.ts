@@ -5,6 +5,7 @@
  */
 import { HydrusFileFacts } from '../repository/hydrusFiles';
 import { HYDRUS_MIME_TYPES, isVideoType } from '../util/fileTypes';
+import type { HydrusService as HydrusServiceView } from '../api-types/hydrus';
 
 /* Service types from the Hydrus API docs, for the ones Mimi cares about. */
 const SERVICE_TYPES = {
@@ -28,15 +29,8 @@ const DEFAULT_TIMEOUT_MS: number = 30_000;
 /* How long getFile waits for Hydrus to start answering. The body itself has no time limit, so a long video isn't cut off. */
 const FILE_HEADER_TIMEOUT_MS: number = 5000;
 
-interface HydrusService {
-    key: string;
-    name: string;
-    type: number;
-    typePretty: string;
-    minStars?: number; // numerical rating services only
-    maxStars?: number;
-    allowsZero?: boolean;
-}
+/* One service in Hydrus, as GET /hydrus/services lists it: a wire type, in api-types/hydrus.ts. */
+type HydrusService = HydrusServiceView;
 
 interface HydrusAccess {
     name: string;

@@ -6,6 +6,7 @@ import {
 } from '../service/rankService';
 import { getNodesWithIncludes } from '../service/mediaService';
 import { mergedSearchQuery } from '../service/savedSearchService';
+import type { Matchup } from '../api-types/rank';
 
 // Behind requireDatabase (see app.ts). Authentication is per-route (not router.use), so a route can't become
 // protected or open by accident because of where it sits. Tag ranking (specs/trueskill): all data is the caller's own.
@@ -33,7 +34,7 @@ router.get('/matchup', authenticate, async (req, res) => {
     const pool = search === undefined ? filters : await mergedSearchQuery(db, user, parseId(String(search)), filters);
     const matchup = await getMatchup(db, user, pool);
     const [left, right] = await getNodesWithIncludes(db, user, [matchup.left, matchup.right], rawIncludes);
-    res.json({ left, right, winProbability: matchup.winProbability });
+    res.json({ left, right, winProbability: matchup.winProbability } satisfies Matchup);
 });
 
 /* Record an answer: { left, right, result }. 201 with the stored comparison. */

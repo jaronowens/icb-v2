@@ -29,6 +29,7 @@ import { HYDRUS_FILETYPE_TERM } from '../util/fileTypes';
 import { parseJsonStringArray, parseMediaSearch, INCLUDE_PARAMS } from '../util/queryParams';
 import { withTransaction } from '../util/transaction';
 import { chunk } from '../util/chunk';
+import type { HydrusFileSearch, HydrusItemStatus } from '../api-types/hydrus';
 
 const SEARCH_KEYS: string[] = ['domain', 'tags', 'sort', 'count', ...INCLUDE_PARAMS];
 const DEFAULT_COUNT: number = 100;
@@ -39,7 +40,8 @@ const METADATA_CHUNK: number = 100;
 const SORTS: FileSort[] = ['imported', 'random'];
 
 type SearchQuery = { domain: string, tags: string[], sort: FileSort, count: number, includes: Record<string, unknown> };
-type SearchResult = { total: number, unsupported: number, deleted: number, items: MediaNode[] };
+/* GET /hydrus/files: a wire type, in api-types/hydrus.ts. */
+type SearchResult = HydrusFileSearch;
 
 /* GET /hydrus/files's query. Throws a 400 for anything malformed or unknown. */
 const parseSearchQuery = (raw: Record<string, unknown>): SearchQuery => {
@@ -237,7 +239,8 @@ const DOWNLOAD_IDLE_TIMEOUT_MS: number = 30_000;
 /* The ending of a file being downloaded. Not a supported type, so startup sync never picks one up. */
 const DOWNLOAD_SUFFIX: string = '.mimi-download';
 
-type ItemStatus = { id: number, status: string, reason?: string };
+/* What happened to one item of a buy, domain change or trash: a wire type, in api-types/hydrus.ts. */
+type ItemStatus = HydrusItemStatus;
 
 /* Whether a row is loaned: no local file, and Hydrus had the file when last read. The connection is checked by the caller. */
 const isLoaned = (state: LoanState | undefined): boolean => !!state && !state.isMounted && state.inHydrus && state.extension !== null;

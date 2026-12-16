@@ -5,7 +5,7 @@
  */
 import createError from 'http-errors';
 import { CurrentUser } from '../entity/user';
-import { Agreement, AgreementItem, Comparison, ComparisonResult, TagAffinityView } from '../entity/rank';
+import { Agreement, AgreementItem, Comparison, ComparisonResult, RankExclusions, TagAffinityView } from '../entity/rank';
 import {
     ComparisonRow, TagOrder,
     insertComparison, getRecentComparisons, getAllComparisons, deleteComparison, getComparedWith,
@@ -196,7 +196,7 @@ const listTagAffinities = async (db, user: CurrentUser, query: Record<string, un
     }));
 }
 
-const getRankExclusions = async (db, user: CurrentUser): Promise<{ patterns: string[] }> => {
+const getRankExclusions = async (db, user: CurrentUser): Promise<RankExclusions> => {
     return { patterns: await getExclusions(db, user.id) };
 }
 

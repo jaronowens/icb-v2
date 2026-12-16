@@ -14,6 +14,7 @@
   "include": [
     "app.ts",
     "bin/**/*",
+    "api-types/**/*",
     "entity/**/*",
     "repository/**/*",
     "service/**/*",

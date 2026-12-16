@@ -6,6 +6,7 @@ import {
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { searchHydrusFiles, openHydrusFile, buyMedia, changeDomains, trashMedia } from '../service/hydrusFilesService';
+import type { HydrusItemResults } from '../api-types/hydrus';
 
 // Behind requireDatabase (see app.ts), mounted at /hydrus (specs/16-hydrus-integration).
 //
@@ -70,7 +71,7 @@ router.post('/files/buy', authenticate, async (req, res) => {
     if (bought.length > 0) {
         req.app.locals.perceptualHashing?.trigger();
     }
-    res.json({ results });
+    res.json({ results } satisfies HydrusItemResults);
 });
 
 router.post('/files/domains', authenticate, async (req, res) => {

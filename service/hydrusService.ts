@@ -16,6 +16,7 @@ import {
 } from './hydrusClient';
 import { HydrusSyncJob } from './hydrusSyncJob';
 import { withTransaction } from '../util/transaction';
+import type { HydrusConnectionStatus, HydrusSyncResponse } from '../api-types/hydrus';
 
 const DEFAULT_URL: string = 'http://localhost:45869';
 /* `my tags` has this key in every Hydrus. */
@@ -39,15 +40,11 @@ const ACTION_PERMISSIONS: Permission[] = [
     { id: PERMISSIONS.importAndDeleteFiles, name: 'import and delete files' },
 ];
 
-type ConnectionView = Omit<HydrusConnection, 'accessKey'> & { hasAccessKey: true };
-type ConnectionState = 'connected' | 'unreachable' | 'unauthorized';
-type ConnectionStatus = ConnectionView & {
-    state: ConnectionState;
-    error?: string;
-    hydrusVersion: number | null;
-    apiVersion: number | null;
-    missingPermissions: string[];
-};
+/* The connection as clients see it: no access key, and importDirectory always present (null when unset). */
+type ConnectionView = Omit<HydrusConnection, 'accessKey' | 'importDirectory'> & { importDirectory: string | null, hasAccessKey: true };
+type ConnectionState = HydrusConnectionStatus['state'];
+/* GET and PUT /hydrus: a wire type, in api-types/hydrus.ts. */
+type ConnectionStatus = HydrusConnectionStatus;
 
 /* The connection without its access key. Nothing else of the connection leaves the server. */
 const toView = ({ accessKey, ...rest }: HydrusConnection): ConnectionView => ({ ...rest, importDirectory: rest.importDirectory ?? null, hasAccessKey: true });
@@ -309,7 +306,7 @@ const parseSyncBody = (body: unknown): { dryRun: boolean, media?: number[] } => 
 }
 
 /* POST /hydrus/sync: checks the request and Hydrus, then starts the job. */
-const startSync = async (db, factory: HydrusClientFactory, job: HydrusSyncJob, user: CurrentUser, body: unknown) => {
+const startSync = async (db, factory: HydrusClientFactory, job: HydrusSyncJob, user: CurrentUser, body: unknown): Promise<HydrusSyncResponse> => {
     const connection = await requireLinkedUser(db, user);
     const { dryRun, media } = parseSyncBody(body);
     if (media) {
@@ -333,7 +330,7 @@ const startSync = async (db, factory: HydrusClientFactory, job: HydrusSyncJob, u
 }
 
 /* GET /hydrus/sync: the job's status and the last report. */
-const getSync = async (db, job: HydrusSyncJob, user: CurrentUser) => {
+const getSync = async (db, job: HydrusSyncJob, user: CurrentUser): Promise<HydrusSyncResponse> => {
     await requireLinkedUser(db, user);
     return { status: job.status(), report: job.report() };
 }

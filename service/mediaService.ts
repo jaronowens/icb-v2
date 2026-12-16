@@ -1,7 +1,7 @@
 import * as path from 'node:path';
 import { stat } from 'node:fs/promises';
 import createError from 'http-errors';
-import { MediaNode, MediaFile, MediaDetail } from "../entity/mediaNode";
+import { MediaNode, MediaFile, MediaDetail, UnmountedMediaNode } from "../entity/mediaNode";
 import { localFileNode } from "../entity/localFileNode";
 import { getMedia, getMediaById, getMediaRowsByIds, getUnmountedMedia, getMediaByHash, insertMedia, mountMedia } from "../repository/media";
 import { insertLocalNodes, getLocalNodesForMedia, getLocalNodeBySource, linkLocalNode } from "../repository/local";
@@ -142,10 +142,12 @@ const getMediaDetail = async (db, user: CurrentUser | null, id: number, rawQuery
     if (!row) {
         return null;
     }
+    const syncedAt = await getHydrusSyncedAt(db, id);
+    const hydrus = syncedAt === null ? null : { syncedAt };
     let detail: MediaDetail;
     if (!row.isMounted) {
         // a loaned row (specs/18-hydrus-loaned-media) still has no local files
-        detail = { ...toNode(row, await isHydrusActive(db)), isMounted: false, files: [] };
+        detail = { ...toNode(row, await isHydrusActive(db)), isMounted: false, files: [], hydrus };
     } else {
         // each file's preview uses its own imageHash, which getLocalNodesForMedia selects only for this
         const files: MediaFile[] = (await getLocalNodesForMedia(db, id)).map(file => ({
@@ -157,10 +159,8 @@ const getMediaDetail = async (db, user: CurrentUser | null, id: number, rawQuery
             previewURL: previewURL(file.imageURL, file.imageHash, file.extension),
             source: file.source
         }));
-        detail = { ...toNode(row, false), isMounted: true, files };
+        detail = { ...toNode(row, false), isMounted: true, files, hydrus };
     }
-    const syncedAt = await getHydrusSyncedAt(db, id);
-    detail.hydrus = syncedAt === null ? null : { syncedAt };
     if (includes.user) {
         const [data] = await getUserMedia(db, user, [id]);
         detail.user = { rating: data.rating, reaction: data.reaction, views: data.views, chances: data.chances, picks: data.picks };
@@ -205,7 +205,7 @@ const getNodesWithIncludes = async (db, user: CurrentUser, ids: number[], rawInc
     return nodes;
 }
 
-const getUnmountedMediaNodes = async (db) => {
+const getUnmountedMediaNodes = async (db): Promise<UnmountedMediaNode[]> => {
     const rows = await getUnmountedMedia(db);
     // none of these rows has a file anywhere, so the rule always gives nothing
     return rows.map(row => ({ ...toNode(row, false), isMounted: false }));
