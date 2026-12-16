@@ -131,7 +131,8 @@ const installOrUpdateApp = async (db, user: CurrentUser, rawAppID: unknown, body
                 now,
             });
         }
-        return { app: toApp(await getUserApp(db, user.id, appID)), created: !existing };
+        // just written above, in this transaction
+        return { app: toApp((await getUserApp(db, user.id, appID))!), created: !existing };
     });
 }
 

@@ -132,7 +132,7 @@ const getAffinities = async (db, userID: number, tagIDs?: number[]): Promise<Map
     if (tagIDs === undefined) {
         return toMap(await db.all('SELECT tagID, mu, sigma, comparisons FROM TagAffinities WHERE userID = ?', [userID]));
     }
-    const rows = [];
+    const rows: { tagID: number, mu: number, sigma: number, comparisons: number }[] = [];
     for (const ids of chunk(tagIDs)) {
         rows.push(...await db.all(
             `SELECT tagID, mu, sigma, comparisons FROM TagAffinities WHERE userID = ? AND tagID IN (${placeholders(ids)})`,
@@ -146,6 +146,9 @@ const getAffinities = async (db, userID: number, tagIDs?: number[]): Promise<Map
 const upsertAffinities = async (db, userID: number, affinities: Map<number, Affinity>, tagIDs: number[]): Promise<void> => {
     for (const tagID of tagIDs) {
         const a = affinities.get(tagID);
+        if (!a) {
+            throw new Error(`No affinity to write for tag ${tagID}`);
+        }
         await db.run(
             `INSERT INTO TagAffinities (userID, tagID, mu, sigma, comparisons) VALUES (?, ?, ?, ?, ?)
              ON CONFLICT (userID, tagID) DO UPDATE SET mu = excluded.mu, sigma = excluded.sigma, comparisons = excluded.comparisons`,
@@ -252,7 +255,8 @@ const getEligibleTags = async (db, userID: number, mediaIDs: number[]): Promise<
              ORDER BY mt.mediaID, mt.tagID`,
             [...ids, userID]
         );
-        rows.forEach(row => byMedia.get(row.mediaID).push(row.tagID));
+        // every ID is in the map from the start
+        rows.forEach(row => byMedia.get(row.mediaID)!.push(row.tagID));
     }
     return byMedia;
 }

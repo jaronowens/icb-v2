@@ -21,6 +21,10 @@ const requestBase = (req: Request, res: Response, next: NextFunction): void => {
 const currentBase = (): string => storage.getStore() ?? fallbackBase();
 
 /* A stored path as an absolute URL on the current request's host. null stays null. */
-const absoluteURL = (path: string | null): string | null => path === null ? null : `${currentBase()}${path}`;
+function absoluteURL(path: string): string;
+function absoluteURL(path: string | null): string | null;
+function absoluteURL(path: string | null): string | null {
+    return path === null ? null : `${currentBase()}${path}`;
+}
 
 export { requestBase, absoluteURL, currentBase };

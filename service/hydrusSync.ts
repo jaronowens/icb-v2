@@ -84,15 +84,16 @@ const syncBatchInTransaction = async (
         const mimiTags = await getTagNamesByMedia(db, ids);
         const userID = connection.userID;
         const userRows = userID === null ? new Map() : new Map((await getUserMediaRows(db, userID, ids)).map(row => [row.mediaID, row]));
-        const ratingsSync = userID !== null && connection.ratingService !== null;
-        const reactionsSync = userID !== null && connection.reactionService !== null;
+        const { ratingService, reactionService } = connection;
+        const ratingsSync = userID !== null && ratingService !== null;
+        const reactionsSync = userID !== null && reactionService !== null;
 
         const planned: { row: { id: number, imageHash: string }, plan: Plan, record: HydrusRecord | undefined, item: SyncItem, ratingValid: boolean, reactionValid: boolean }[] = [];
         for (const row of batch) {
             totals.checked++;
             const meta = metadata.get(row.imageHash);
             const record = records.get(row.id);
-            if (!isLinked(meta, ctx.localFileDomains)) {
+            if (!meta || !isLinked(meta, ctx.localFileDomains)) {
                 if (record) {
                     totals.skippedItems++;
                     items.push({ mediaID: row.id, hash: row.imageHash, skipped: 'the file is no longer in a Hydrus local file domain' });
@@ -107,30 +108,30 @@ const syncBatchInTransaction = async (
             let rating: FieldInput<number> | undefined;
             let ratingValid = false;
             if (ratingsSync) {
-                const hydrus = ratingFromHydrus(meta.ratings[connection.ratingService]);
+                const hydrus = ratingFromHydrus(meta.ratings[ratingService]);
                 if (hydrus === undefined) {
-                    skips.push(`Hydrus's rating ${JSON.stringify(meta.ratings[connection.ratingService])} isn't a 0-5 rating`);
+                    skips.push(`Hydrus's rating ${JSON.stringify(meta.ratings[ratingService])} isn't a 0-5 rating`);
                 } else {
                     ratingValid = true;
-                    const matches = record && record.userID === userID && record.ratingService === connection.ratingService;
+                    const matches = record && record.userID === userID && record.ratingService === ratingService;
                     rating = { mimi: userRows.get(row.id)?.rating ?? null, hydrus, ...(matches ? { recorded: { value: record.rating } } : {}) };
                 }
             }
             let reaction: FieldInput<Reaction> | undefined;
             let reactionValid = false;
             if (reactionsSync) {
-                const hydrus = reactionFromHydrus(meta.ratings[connection.reactionService]);
+                const hydrus = reactionFromHydrus(meta.ratings[reactionService]);
                 if (hydrus === undefined) {
-                    skips.push(`Hydrus's like/dislike value ${JSON.stringify(meta.ratings[connection.reactionService])} isn't one`);
+                    skips.push(`Hydrus's like/dislike value ${JSON.stringify(meta.ratings[reactionService])} isn't one`);
                 } else {
                     reactionValid = true;
-                    const matches = record && record.userID === userID && record.reactionService === connection.reactionService;
+                    const matches = record && record.userID === userID && record.reactionService === reactionService;
                     reaction = { mimi: userRows.get(row.id)?.reaction ?? null, hydrus, ...(matches ? { recorded: { value: record.reaction } } : {}) };
                 }
             }
 
             const plan = planItem({
-                mimiTags: mimiTags.get(row.id),
+                mimiTags: mimiTags.get(row.id) ?? [],
                 hydrusTags: new Map(services.map(key => [key, meta.storageTags.get(key) ?? []])),
                 record: record ? { tagServices: record.tagServices, tags: record.tags } : null,
                 pushTagService: connection.pushTagService,
@@ -147,7 +148,8 @@ const syncBatchInTransaction = async (
             }
             for (const field of ['rating', 'reaction'] as const) {
                 const fieldPlan = plan[field];
-                const input = field === 'rating' ? rating : reaction;
+                // a field has a plan only when it had an input
+                const input = (field === 'rating' ? rating : reaction)!;
                 if (fieldPlan?.mimi) {
                     item.mimi ??= { tagsAdded: [], tagsRemoved: [] };
                     (item.mimi as any)[field] = { from: input.mimi, to: fieldPlan.mimi.value };
@@ -211,11 +213,12 @@ const syncBatchInTransaction = async (
                     await client.addTags(row.imageHash, plan.hydrusActions);
                     written.add(row.imageHash);
                 }
+                // a rating or reaction plan exists only when that field syncs, so its service is set
                 if (plan.rating?.hydrus) {
-                    group(connection.ratingService, plan.rating.hydrus.value, row.imageHash);
+                    group(ratingService!, plan.rating.hydrus.value, row.imageHash);
                 }
                 if (plan.reaction?.hydrus) {
-                    group(connection.reactionService, reactionToHydrus(plan.reaction.hydrus.value), row.imageHash);
+                    group(reactionService!, reactionToHydrus(plan.reaction.hydrus.value), row.imageHash);
                 }
             }
             for (const { service, value, hashes } of ratingGroups.values()) {
@@ -237,19 +240,22 @@ const syncBatchInTransaction = async (
                     fields.reaction = plan.reaction.mimi.value;
                 }
                 if (Object.keys(fields).length > 0) {
-                    await writeUserMediaInTransaction(db, userID, [{ mediaID: row.id, fields }], now);
+                    // Mimi only takes a rating or reaction when they sync, which needs a linked user
+                    await writeUserMediaInTransaction(db, userID!, [{ mediaID: row.id, fields }], now);
                 }
                 const stored = fresh.get(row.imageHash);
                 const next: HydrusRecord = {
                     mediaID: row.id,
                     userID,
                     tagServices: [...services],
-                    tags: stored ? recordableTags(stored, services) : recordableTags(metadata.get(row.imageHash), services),
+                    // every planned row was linked, so it has metadata
+                    tags: recordableTags(stored ?? metadata.get(row.imageHash)!, services),
                     // a value that couldn't be read this time keeps its old record
-                    ratingService: ratingValid ? connection.ratingService : (ratingsSync ? record?.ratingService ?? null : null),
-                    rating: ratingValid ? plan.rating.final : (ratingsSync ? record?.rating ?? null : null),
-                    reactionService: reactionValid ? connection.reactionService : (reactionsSync ? record?.reactionService ?? null : null),
-                    reaction: reactionValid ? plan.reaction.final : (reactionsSync ? record?.reaction ?? null : null),
+                    // a valid value had an input, so the plan has that field
+                    ratingService: ratingValid ? ratingService : (ratingsSync ? record?.ratingService ?? null : null),
+                    rating: ratingValid ? plan.rating!.final : (ratingsSync ? record?.rating ?? null : null),
+                    reactionService: reactionValid ? reactionService : (reactionsSync ? record?.reactionService ?? null : null),
+                    reaction: reactionValid ? plan.reaction!.final : (reactionsSync ? record?.reaction ?? null : null),
                     syncedAt: now,
                 };
                 await writeHydrusRecord(db, next);

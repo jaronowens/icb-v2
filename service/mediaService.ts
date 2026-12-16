@@ -63,7 +63,8 @@ const attachApps = async (db, user: CurrentUser, nodes: { id: number, apps?: Rec
         byMedia.set(node.id, entry);
     }
     for (const row of rows) {
-        byMedia.get(row.mediaID)[row.appID] = JSON.parse(row.data);
+        // rows are only for these nodes, each in the map from the loop above
+        byMedia.get(row.mediaID)![row.appID] = JSON.parse(row.data);
     }
     for (const node of nodes) {
         node.apps = byMedia.get(node.id);
@@ -118,7 +119,7 @@ const getMediaNodesByIds = async (db, ids: number[]): Promise<MediaNode[]> => {
     const byID = new Map<number, MediaNode>(
         rows.map(row => [row.id, toNode(row, hydrusActive)])
     );
-    return ids.filter(id => byID.has(id)).map(id => byID.get(id));
+    return ids.flatMap(id => byID.get(id) ?? []);
 }
 
 /**
@@ -162,15 +163,16 @@ const getMediaDetail = async (db, user: CurrentUser | null, id: number, rawQuery
         detail = { ...toNode(row, false), isMounted: true, files, hydrus };
     }
     if (includes.user) {
-        const [data] = await getUserMedia(db, user, [id]);
+        // user was checked above: every include needs one
+        const [data] = await getUserMedia(db, user!, [id]);
         detail.user = { rating: data.rating, reaction: data.reaction, views: data.views, chances: data.chances, picks: data.picks };
     }
     if (includes.rank) {
-        await ensureFresh(db, user);
-        detail.rankScore = (await getRankScores(db, user.id, [id])).get(id) ?? null;
+        await ensureFresh(db, user!);
+        detail.rankScore = (await getRankScores(db, user!.id, [id])).get(id) ?? null;
     }
     if (includes.apps !== null) {
-        await attachApps(db, user, [detail], includes.apps);
+        await attachApps(db, user!, [detail], includes.apps);
     }
     return detail;
 }
@@ -227,6 +229,10 @@ type AddLocalFileResult = { id: number, created: boolean, blacklisted?: false } 
 const registeredResult = async (db, file: { mediaID: number | null, imageHash: string }): Promise<AddLocalFileResult> => {
     if (file.mediaID === null && await isBlacklisted(db, file.imageHash)) {
         return { blacklisted: true, imageHash: file.imageHash };
+    }
+    // startup sync links every file whose hash isn't blacklisted, and /media waits for it, so this shouldn't happen
+    if (file.mediaID === null) {
+        throw new Error(`File with hash ${file.imageHash} has no media row, but its hash isn't blacklisted`);
     }
     return { id: file.mediaID, created: false };
 }
@@ -327,7 +333,11 @@ const addLocalFile = async (db, directories: Directory[], filepath: unknown): Pr
  */
 const updateMediaTags = async (db, id: number, rawTags: unknown): Promise<MediaDetail> => {
     await setMediaTags(db, id, parseJsonStringArray(rawTags, 'tags'));
-    return getMediaDetail(db, null, id);
+    const detail = await getMediaDetail(db, null, id);
+    if (!detail) {
+        throw createError(404, `Media ${id} not found`);
+    }
+    return detail;
 }
 
 export { AddLocalFileResult, searchMediaNodes, getMediaNodesByIds, getNodesWithIncludes, getMediaDetail, getUnmountedMediaNodes, addLocalFile, updateMediaTags };

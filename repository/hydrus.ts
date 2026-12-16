@@ -171,7 +171,8 @@ const getTagNamesByMedia = async (db, mediaIDs: number[]): Promise<Map<number, s
              WHERE mt.mediaID IN (${chunk.map(() => '?').join(', ')}) ORDER BY t.name`,
             chunk
         );
-        rows.forEach(row => result.get(row.mediaID).push(row.name));
+        // every ID is in the map from the start
+        rows.forEach(row => result.get(row.mediaID)!.push(row.name));
     }
     return result;
 }

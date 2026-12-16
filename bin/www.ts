@@ -133,6 +133,7 @@ function onListening() {
   const addr = server.address();
   const bind = typeof addr === 'string'
     ? 'pipe ' + addr
-    : 'port ' + addr.port;
+    // the server is listening, so it has an address
+    : 'port ' + addr!.port;
   debug('Listening on ' + bind);
 }

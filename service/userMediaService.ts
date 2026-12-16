@@ -169,7 +169,8 @@ const applyUserMediaChanges = async (db, user: CurrentUser, body: unknown): Prom
     const existing = await getExistingMediaIDs(db, changes.map(change => change.mediaID));
     for (const change of changes) {
         if (!existing.has(change.mediaID)) {
-            bad.push({ index: firstIndex.get(change.mediaID), mediaID: change.mediaID, error: 'no media with this ID' });
+            // every change's ID was recorded in the loop above
+            bad.push({ index: firstIndex.get(change.mediaID)!, mediaID: change.mediaID, error: 'no media with this ID' });
         }
     }
     if (bad.length > 0) {

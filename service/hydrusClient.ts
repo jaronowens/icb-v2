@@ -165,7 +165,10 @@ const isInLocalDomain = (meta: HydrusFileMetadata | undefined, localFileDomains:
 
 /* The facts Mimi stores about a Hydrus file, or null when it isn't a type Mimi supports (or Hydrus doesn't know it). */
 const fileFacts = (meta: HydrusFileMetadata | undefined): HydrusFileFacts | null => {
-    const extension = meta?.known && meta.mime ? HYDRUS_MIME_TYPES[meta.mime] : undefined;
+    if (!meta?.known || !meta.mime) {
+        return null;
+    }
+    const extension = HYDRUS_MIME_TYPES[meta.mime];
     if (!extension || meta.size === null) {
         return null;
     }

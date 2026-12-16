@@ -111,7 +111,7 @@ const getLocalNodeBySource = async (db, source: string) => {
 
 /* Every Local file with one of `hashes`, linked or not, lowest id first. For the blacklist (specs/17-media-deletion). */
 const getLocalNodesByHash = async (db, hashes: string[]): Promise<{ id: number, imageHash: string, imageURL: string }[]> => {
-    const rows = [];
+    const rows: { id: number, imageHash: string, imageURL: string }[] = [];
     for (const hashChunk of chunk(hashes)) {
         rows.push(...await db.all(
             `SELECT id, imageHash, imageURL FROM ${tableName} WHERE imageHash IN (${hashChunk.map(() => '?').join(', ')}) ORDER BY id`,

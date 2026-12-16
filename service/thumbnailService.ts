@@ -87,7 +87,9 @@ const orientedSize = (meta: Metadata): { width: number, height: number } => {
     if (meta.autoOrient) {
         return { width: meta.autoOrient.width, height: meta.autoOrient.height };
     }
-    return meta.orientation >= 5 && meta.orientation <= 8
+    // no orientation tag reads as 1, upright
+    const orientation = meta.orientation ?? 1;
+    return orientation >= 5 && orientation <= 8
         ? { width: meta.height, height: meta.width }
         : { width: meta.width, height: meta.height };
 }

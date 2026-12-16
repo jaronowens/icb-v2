@@ -32,7 +32,7 @@ const previewURL = (imagePath: string | null, imageHash: string | null, extensio
     if (imagePath === null) {
         return null;
     }
-    if (!THUMBNAIL_TYPES.includes(extension) || !IDENTITY_HASH.test(imageHash ?? '')) {
+    if (extension === null || !THUMBNAIL_TYPES.includes(extension) || imageHash === null || !IDENTITY_HASH.test(imageHash)) {
         return absoluteURL(imagePath);
     }
     return absoluteURL(`/thumbnails/${thumbnailRelativePath(imageHash, THUMBNAIL_SIZE)}`);

@@ -49,7 +49,7 @@ const thumbnailFallback = async (req: Request, res: Response, next: NextFunction
     let source: string | (() => Promise<Buffer>);
     let original: string;
     let extension: string | null;
-    if (row.isMounted && row.source !== null) {
+    if (row.isMounted && row.source !== null && row.imageURL !== null) {
         source = row.source;
         original = row.imageURL;
         extension = row.extension;
@@ -62,7 +62,7 @@ const thumbnailFallback = async (req: Request, res: Response, next: NextFunction
         original = hydrusFilePath(hex);
         extension = row.hfExtension;
     }
-    if (!THUMBNAIL_TYPES.includes(extension)) {
+    if (extension === null || !THUMBNAIL_TYPES.includes(extension)) {
         throw notFound();
     }
 

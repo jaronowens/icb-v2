@@ -106,7 +106,7 @@ const listDeleted = async (db): Promise<DeletedEntry[]> => {
         if (!files.has(file.imageHash)) {
             files.set(file.imageHash, []);
         }
-        files.get(file.imageHash).push({ imageURL: absoluteURL(file.imageURL) });
+        files.get(file.imageHash)!.push({ imageURL: absoluteURL(file.imageURL) });
     }
     return rows.map(row => ({
         imageHash: row.imageHash,

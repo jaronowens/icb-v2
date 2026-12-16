@@ -136,8 +136,8 @@ const getMedia = async (db, search: MediaSearch = {}, userID?: number, withUserC
     const joinUser = withUserColumns || sort !== 'id'
         || search.reaction !== undefined || search.rating !== undefined
         || search.picks !== undefined || search.views !== undefined || search.chances !== undefined;
-    if (joinUser && userID === undefined) {
-        throw new Error('getMedia needs a userID for user-data filters, sorts and columns');
+    if ((joinUser || withRank) && userID === undefined) {
+        throw new Error('getMedia needs a userID for user-data filters, sorts, columns and rank scores');
     }
     // the join's parameter comes before every WHERE parameter in the SQL text
     const userJoin = joinUser ? 'LEFT JOIN UserMedia um ON um.mediaID = Media.id AND um.userID = ?' : '';
@@ -149,7 +149,8 @@ const getMedia = async (db, search: MediaSearch = {}, userID?: number, withUserC
         : '';
     // the select list comes first in the SQL text, so its parameters come before the join's
     const rankColumn = withRank || sort === 'rank' ? `, ${rankScoreSQL('Media.id')} AS rankScore` : '';
-    const selectParams: unknown[] = rankColumn ? rankScoreParams(userID) : [];
+    // rankColumn implies withRank or sort=rank, so userID was checked above
+    const selectParams: unknown[] = rankColumn ? rankScoreParams(userID!) : [];
 
     // name, extension and isVideo match the representative file (Media.sourceID) only, not every duplicate
     // behind the row. That's documented in README.md; searching all files is a planned option.
@@ -259,7 +260,7 @@ const getMediaById = async (db, id: number) => {
  * orders them). Chunked to stay under SQLite's limit on bound parameters.
  */
 const getMediaRowsByIds = async (db, ids: number[]) => {
-    const rows = [];
+    const rows: any[] = [];
     for (const idChunk of chunk(ids)) {
         rows.push(...await db.all(`
             SELECT Media.id AS id, Media.imageHash, ${TAGS_COLUMN}, Media.isMounted,
@@ -279,7 +280,7 @@ const getMediaRowsByIds = async (db, ids: number[]) => {
  * way to pick covers and thumbnails for many collections at once.
  */
 const getMediaPreviewRowsByIds = async (db, ids: number[]): Promise<{ id: number, imageHash: string, isMounted: number, extension: string | null, imageURL: string | null, hfExtension: string | null, hfInHydrus: number | null }[]> => {
-    const rows = [];
+    const rows: { id: number, imageHash: string, isMounted: number, extension: string | null, imageURL: string | null, hfExtension: string | null, hfInHydrus: number | null }[] = [];
     for (const idChunk of chunk(ids)) {
         rows.push(...await db.all(`
             SELECT Media.id AS id, Media.imageHash, Media.isMounted, Local.extension, Local.imageURL,
@@ -416,7 +417,7 @@ const getThumbnailSource = async (db, imageHash: string): Promise<{
  * takes them from HydrusFiles, as <hash>.<extension> (specs/18-hydrus-loaned-media), and NULL with neither.
  */
 const getDeletionSnapshots = async (db, ids: number[]): Promise<{ id: number, imageHash: string, tags: string, name: string | null, extension: string | null }[]> => {
-    const rows = [];
+    const rows: { id: number, imageHash: string, tags: string, name: string | null, extension: string | null }[] = [];
     for (const idChunk of chunk(ids)) {
         rows.push(...await db.all(`
             SELECT Media.id AS id, Media.imageHash, ${TAGS_COLUMN},

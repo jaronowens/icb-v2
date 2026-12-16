@@ -75,7 +75,8 @@ const rebuildInTransaction = async (db, userID: number): Promise<void> => {
         if (!existing.has(c.leftMediaID) || !existing.has(c.rightMediaID)) {
             continue;
         }
-        applyComparison(affinities, tags.get(c.leftMediaID), tags.get(c.rightMediaID), c.result);
+        // getEligibleTags maps every ID it's given, and both IDs exist
+        applyComparison(affinities, tags.get(c.leftMediaID)!, tags.get(c.rightMediaID)!, c.result);
     }
     await deleteAffinitiesForUser(db, userID);
     await upsertAffinities(db, userID, affinities, [...affinities.keys()]);
@@ -143,9 +144,12 @@ const recordComparison = async (db, user: CurrentUser, body: unknown): Promise<C
         const createdAt = Date.now();
         const id = await insertComparison(db, user.id, left, right, result, createdAt);
         const tags = await getEligibleTags(db, user.id, [left, right]);
-        const tagIDs = [...new Set([...tags.get(left), ...tags.get(right)])];
+        // getEligibleTags maps every ID it's given
+        const leftTags = tags.get(left)!;
+        const rightTags = tags.get(right)!;
+        const tagIDs = [...new Set([...leftTags, ...rightTags])];
         const affinities = await getAffinities(db, user.id, tagIDs);
-        const changed = applyComparison(affinities, tags.get(left), tags.get(right), result);
+        const changed = applyComparison(affinities, leftTags, rightTags, result);
         await upsertAffinities(db, user.id, affinities, changed);
         await setRankState(db, user.id, MODEL_VERSION, false);
         return { id, left, right, result, createdAt };
@@ -230,10 +234,12 @@ const recentFor = (db, userID: number): number[] => {
         byUser = new Map();
         recentByDb.set(db, byUser);
     }
-    if (!byUser.has(userID)) {
-        byUser.set(userID, []);
+    let recent = byUser.get(userID);
+    if (!recent) {
+        recent = [];
+        byUser.set(userID, recent);
     }
-    return byUser.get(userID);
+    return recent;
 }
 
 const remember = (db, userID: number, ids: number[]): void => {
@@ -305,23 +311,27 @@ const getMatchup = async (
     const affinities = await getAffinities(db, user.id);
     const recent = new Set(recentFor(db, user.id));
     const compared = new Map<number, Set<number>>();
-    const comparedWith = async (id: number) => {
-        if (!compared.has(id)) {
-            compared.set(id, await getComparedWith(db, user.id, id));
+    const comparedWith = async (id: number): Promise<Set<number>> => {
+        let ids = compared.get(id);
+        if (!ids) {
+            ids = await getComparedWith(db, user.id, id);
+            compared.set(id, ids);
         }
-        return compared.get(id);
+        return ids;
     };
+    // every ID used below comes from the pool's own keys
+    const tagsOf = (id: number): number[] => pool.get(id)!;
     const teachable = (a: number, b: number) => {
-        const [l, r] = withoutShared(pool.get(a), pool.get(b));
+        const [l, r] = withoutShared(tagsOf(a), tagsOf(b));
         return l.length > 0 && r.length > 0;
     };
 
     const score = (anchor: number, id: number) => {
-        const p = winProbability(affinities, pool.get(anchor), pool.get(id));
-        const [l, r] = withoutShared(pool.get(anchor), pool.get(id));
+        const p = winProbability(affinities, tagsOf(anchor), tagsOf(id));
+        const [l, r] = withoutShared(tagsOf(anchor), tagsOf(id));
         return (1 - Math.abs(2 * p - 1)) * meanSigmaSq(affinities, [...l, ...r]);
     };
-    const sigmaSq = (id: number) => meanSigmaSq(affinities, pool.get(id));
+    const sigmaSq = (id: number) => meanSigmaSq(affinities, tagsOf(id));
 
     // One try as the spec describes: maybe a random pair (exploration), otherwise the most uncertain anchor of a
     // sample and its best opponent from another sample. Items from the recent matchups are left out.
@@ -334,6 +344,9 @@ const getMatchup = async (
         const anchors = sample(ids, ANCHOR_SAMPLE, random);
         const fresh = anchors.filter(id => !recent.has(id));
         const anchor = best(fresh.length > 0 ? fresh : anchors, sigmaSq, random);
+        if (anchor === undefined) {
+            return null;
+        }
         const done = await comparedWith(anchor);
         const opponents = sample(ids.filter(id => id !== anchor), OPPONENT_SAMPLE, random)
             .filter(id => !recent.has(id) && !done.has(id) && teachable(anchor, id));
@@ -365,7 +378,7 @@ const getMatchup = async (
     }
     const [left, right] = random() < 0.5 ? pair : [pair[1], pair[0]];
     remember(db, user.id, [left, right]);
-    return { left, right, winProbability: winProbability(affinities, pool.get(left), pool.get(right)) };
+    return { left, right, winProbability: winProbability(affinities, tagsOf(left), tagsOf(right)) };
 }
 
 // Agreement with ratings

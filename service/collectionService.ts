@@ -164,7 +164,7 @@ const pickDefaultName = (existingNames: string[]): string => {
 }
 
 /* True if the preview is a real thumbnail: GIFs, videos and unmounted media have none (their preview is the file or null). */
-const hasThumbnail = (node: ThumbnailSource): boolean => node.previewURL !== null && node.previewURL !== node.imageURL;
+const hasThumbnail = (node: ThumbnailSource): node is ThumbnailSource & { previewURL: string } => node.previewURL !== null && node.previewURL !== node.imageURL;
 
 /**
  * Up to three thumbnail URLs. The cover comes first if it has a real thumbnail; the rest are drawn at random, without
@@ -175,7 +175,7 @@ const selectThumbnails = (cover: ThumbnailSource | null, media: ThumbnailSource[
     if (cover && hasThumbnail(cover)) {
         urls.push(cover.previewURL);
     }
-    const pool = media.filter(node => node.id !== cover?.id && hasThumbnail(node));
+    const pool = media.filter(hasThumbnail).filter(node => node.id !== cover?.id);
     // partial Fisher-Yates: each pick swaps a random remaining item to the front, so nothing repeats
     for (let i = 0; i < pool.length && urls.length < MAX_THUMBNAILS; i++) {
         const j = Math.min(pool.length - 1, i + Math.floor(random() * (pool.length - i)));
@@ -309,7 +309,8 @@ const createCollection = async (db, user: CurrentUser, body: unknown): Promise<C
         await replaceCollectionMedia(db, collectionID, mediaIDs);
         return collectionID;
     });
-    return buildDetail(db, await getCollectionByID(db, id), false);
+    // just written above
+    return buildDetail(db, (await getCollectionByID(db, id))!, false);
 }
 
 /**
@@ -353,7 +354,8 @@ const updateCollection = async (db, user: CurrentUser, id: number, body: unknown
             updatedAt: Math.max(Date.now(), row.updatedAt + 1),
         });
     });
-    return buildDetail(db, await getCollectionByID(db, id), false);
+    // just written above
+    return buildDetail(db, (await getCollectionByID(db, id))!, false);
 }
 
 /* Sets the order of the caller's list. `order` must be exactly their collection IDs, each once. */

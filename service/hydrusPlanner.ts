@@ -94,14 +94,14 @@ const planItem = (input: PlanInput): Plan => {
     const skippedTags: SkippedTag[] = [];
 
     const current = new Map<string, Map<string, string[]>>(); // Hₛ by name
-    for (const key of services) {
-        const { byName, invalid } = index(input.hydrusTags.get(key));
+    for (const [key, raws] of input.hydrusTags) {
+        const { byName, invalid } = index(raws);
         current.set(key, byName);
         invalid.forEach(tag => skippedTags.push({ serviceKey: key, tag }));
     }
     const recorded = new Map<string, Set<string>>(); // Rₛ by name, for recorded services only
     for (const key of recordedServices) {
-        recorded.set(key, new Set(index(input.record.tags.get(key) ?? []).byName.keys()));
+        recorded.set(key, new Set(index(input.record?.tags.get(key) ?? []).byName.keys()));
     }
 
     const mimi = new Set(input.mimiTags);
@@ -111,9 +111,10 @@ const planItem = (input: PlanInput): Plan => {
     const mimiAdded = [...mimi].filter(tag => !recordUnion.has(tag) && !hydrusUnion.has(tag));
     const mimiRemoved = new Set([...recordUnion].filter(tag => !mimi.has(tag)));
     const hydrusAdded = new Set<string>();
-    for (const key of services) {
-        for (const tag of current.get(key).keys()) {
-            const isNew = recordedServices.has(key) ? !recorded.get(key).has(tag) : !mimi.has(tag);
+    for (const [key, byName] of current) {
+        for (const tag of byName.keys()) {
+            // recorded has an entry for every recorded service
+            const isNew = recordedServices.has(key) ? !recorded.get(key)!.has(tag) : !mimi.has(tag);
             if (isNew) {
                 hydrusAdded.add(tag);
             }
@@ -131,10 +132,11 @@ const planItem = (input: PlanInput): Plan => {
     const tagConflicts: string[] = [];
     for (const tag of mimiRemoved) {
         for (const key of services) {
-            const raws = current.get(key).get(tag);
+            // current and after have an entry for every service
+            const raws = current.get(key)!.get(tag);
             if (raws) {
                 action(key).delete.push(...raws);
-                after.get(key).delete(tag);
+                after.get(key)!.delete(tag);
             }
         }
         if (hydrusAdded.has(tag)) {

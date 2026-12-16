@@ -170,12 +170,13 @@ const searchHydrusFiles = async (db, factory: HydrusClientFactory, user: Current
             idByHash.set(hash, id);
         }
         const seenAt = Date.now();
-        await upsertHydrusFiles(db, usable.map(hash => ({ mediaID: idByHash.get(hash), ...facts.get(hash), inHydrus: true, seenAt })));
+        // usable comes from facts' keys, and the loop above gave each of them an ID
+        await upsertHydrusFiles(db, usable.map(hash => ({ mediaID: idByHash.get(hash)!, ...facts.get(hash)!, inHydrus: true, seenAt })));
         if (created.length > 0) {
             // new rows have nothing in Mimi yet, so their first sync only copies Hydrus's tags and ratings in
             await syncNewRowsInTransaction(db, client, connection, localDomains, created, metadata);
         }
-        return usable.map(hash => idByHash.get(hash));
+        return usable.map(hash => idByHash.get(hash)!);
     });
 
     // built after the commit, so include=rank sees the tags the first syncs brought in
@@ -243,7 +244,16 @@ const DOWNLOAD_SUFFIX: string = '.mimi-download';
 type ItemStatus = HydrusItemStatus;
 
 /* Whether a row is loaned: no local file, and Hydrus had the file when last read. The connection is checked by the caller. */
-const isLoaned = (state: LoanState | undefined): boolean => !!state && !state.isMounted && state.inHydrus && state.extension !== null;
+const isLoaned = (state: LoanState | undefined): state is LoanState => !!state && !state.isMounted && state.inHydrus && state.extension !== null;
+
+/* Each ID's status, in the order given. Every ID must have one: a missing one is a bug, not a result. */
+const resultsInOrder = (ids: number[], status: Map<number, ItemStatus>): ItemStatus[] => ids.map(id => {
+    const result = status.get(id);
+    if (!result) {
+        throw new Error(`No status for media ${id}`);
+    }
+    return result;
+});
 
 /* Whether something is at `file`. */
 const exists = async (file: string): Promise<boolean> => {
@@ -261,7 +271,7 @@ const exists = async (file: string): Promise<boolean> => {
  */
 const download = async (client: HydrusClient, hash: string, temp: string): Promise<string> => {
     const controller = new AbortController();
-    let timer: NodeJS.Timeout;
+    let timer: NodeJS.Timeout | undefined;
     const resetTimer = () => {
         clearTimeout(timer);
         timer = setTimeout(() => controller.abort(new Error(`Hydrus sent nothing for ${DOWNLOAD_IDLE_TIMEOUT_MS}ms`)), DOWNLOAD_IDLE_TIMEOUT_MS);
@@ -444,7 +454,7 @@ const changeDomains = async (db, factory: HydrusClientFactory, user: CurrentUser
     const going: { state: LoanState, current: Set<string> }[] = [];
     for (const state of candidates) {
         const meta = metadata.get(state.imageHash);
-        if (!isInLocalDomain(meta, localDomains)) {
+        if (!meta || !isInLocalDomain(meta, localDomains)) {
             status.set(state.mediaID, { id: state.mediaID, status: 'not in Hydrus' });
             continue;
         }
@@ -484,7 +494,7 @@ const changeDomains = async (db, factory: HydrusClientFactory, user: CurrentUser
     if (candidates.length > 0) {
         await refreshFromMetadata(db, candidates, await readMetadata(client, candidates.map(state => state.imageHash)), localDomains);
     }
-    return { results: ids.map(id => status.get(id)) };
+    return { results: resultsInOrder(ids, status) };
 }
 
 /**
@@ -541,7 +551,7 @@ const trashMedia = async (db, factory: HydrusClientFactory, thumbnails: Thumbnai
             notFound.forEach(id => status.set(id, { id, status: 'failed', reason: 'It was already deleted in Mimi' }));
         }
     }
-    return { results: ids.map(id => status.get(id)) };
+    return { results: resultsInOrder(ids, status) };
 }
 
 export { changeDomains, trashMedia, MAX_ACTION_BATCH, DEFAULT_TRASH_REASON, buyMedia, isLoaned, ItemStatus, MAX_BUY_BATCH, DOWNLOAD_SUFFIX, openHydrusFile, hydrusThumbnailLoader, searchHydrusFiles, parseSearchQuery, localDomainKeys, readServices, readMetadata, METADATA_CHUNK };
