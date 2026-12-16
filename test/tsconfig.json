@@ -3,6 +3,9 @@
   "extends": "../tsconfig.json",
   "compilerOptions": {
     "noEmit": true,
+    // the app checks null and undefined (see ../tsconfig.json); the tests don't yet: they read results they know are
+    // there, and turning it on here flags about 120 such reads
+    "strictNullChecks": false,
     "types": ["node", "mocha"]
   },
   "include": ["**/*"]

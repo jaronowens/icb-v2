@@ -14,7 +14,7 @@ describe('/rank', () => {
     const alice = 'screenshot-lover';
     const bob = 'photo_taker91';
     const carol = 'hopeless_degen';
-    const call = (method: 'get' | 'post' | 'put' | 'delete', path: string, user = alice) =>
+    const call = (method: 'get' | 'post' | 'put' | 'patch' | 'delete', path: string, user = alice) =>
         request(app)[method](path).set('Authorization', bearer(tokens[user]));
     const byName = (name: string) => media.find(entry => entry.name === name).id;
     let beidou: number, variant1: number, variant2: number, roxanne: number, video: number;
