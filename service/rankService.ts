@@ -17,6 +17,7 @@ import {
 } from '../repository/rank';
 import { getExistingMediaIDs } from '../repository/collections';
 import { getMedia } from '../repository/media';
+import { isHydrusActive } from './fileSource';
 import {
     MODEL_VERSION, LOWER_BOUND_Z, EPSILON, ANCHOR_SAMPLE, OPPONENT_SAMPLE, RECENT_MATCHUPS, MATCHUP_TRIES,
     MIN_POOL_TAGS, MAX_EXCLUSIONS, applyComparison, winProbability, meanSigmaSq, withoutShared, normalizePattern,
@@ -276,8 +277,9 @@ const best = <T>(items: T[], score: (item: T) => number, random: Random): T | un
 }
 
 /*
- * The pool's media IDs: mounted images (never videos) matching the GET /media filters in `rawQuery`, with at least
- * MIN_POOL_TAGS eligible tags, and those tags. `sort` and `count` are ignored; `isVideo=true` gives an empty pool.
+ * The pool's media IDs: images (never videos) with a file, local or loaned from Hydrus (specs/19-hydrus-mirror), matching
+ * the GET /media filters in `rawQuery`, with at least MIN_POOL_TAGS eligible tags, and those tags. `sort` and `count` are
+ * ignored; `isVideo=true` gives an empty pool.
  */
 const matchupPool = async (db, userID: number, rawQuery: Record<string, unknown>): Promise<Map<number, number[]>> => {
     const { search } = parseMediaSearch(rawQuery, { allowIncludes: false });
@@ -287,7 +289,7 @@ const matchupPool = async (db, userID: number, rawQuery: Record<string, unknown>
     delete search.sort;
     delete search.count;
     search.isVideo = false;
-    const ids: number[] = (await getMedia(db, search, userID)).map(row => row.id);
+    const ids: number[] = (await getMedia(db, search, { userID, hydrusActive: await isHydrusActive(db) })).map(row => row.id);
     const tags = await getEligibleTags(db, userID, ids);
     return new Map([...tags].filter(([, tagIDs]) => tagIDs.length >= MIN_POOL_TAGS));
 }

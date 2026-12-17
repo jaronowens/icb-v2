@@ -47,7 +47,7 @@ describe('/hydrus', () => {
             const res = await connect().expect(201);
             assert.deepEqual(res.body, {
                 url: 'http://localhost:45869', userID: aliceID, tagServices: [K.myTags, K.downloaderTags], pushTagService: K.myTags,
-                ratingService: K.score, reactionService: K.favorites, hasAccessKey: true, importDirectory: null,
+                ratingService: K.score, reactionService: K.favorites, hasAccessKey: true, importDirectory: null, mirrorDomains: null,
                 state: 'connected', hydrusVersion: 693, apiVersion: 96, missingPermissions: [],
             });
             assert.deepEqual(fake.settings.at(-1), { url: 'http://localhost:45869', accessKey: KEY });
@@ -83,11 +83,41 @@ describe('/hydrus', () => {
                 { accessKey: KEY, reactionService: K.score },
                 { accessKey: KEY, userID: 999 },
                 { accessKey: KEY, userID: 'alice' },
+                { accessKey: KEY, mirrorDomains: K.myFiles },
+                { accessKey: KEY, mirrorDomains: [K.myTags] },
+                { accessKey: KEY, mirrorDomains: [K.trash] },
+                { accessKey: KEY, mirrorDomains: [K.combinedLocal] },
+                { accessKey: KEY, mirrorDomains: ['nope'] },
+                { accessKey: KEY, mirrorDomains: [1] },
             ];
             for (const body of bad) {
                 await connect(body).expect(400);
             }
             await request(app).get('/hydrus').set(as(ALICE)).expect(404);
+        });
+
+        it('saves mirrorDomains: a list of local file domains, [] or null for every one (specs/19-hydrus-mirror)', async () => {
+            await connect().expect(201);
+            let res = await connect({ mirrorDomains: [K.repository, K.myFiles, K.myFiles] }).expect(200);
+            assert.deepEqual(res.body.mirrorDomains, [K.repository, K.myFiles]);
+            res = await connect({ ratingService: null }).expect(200);
+            assert.deepEqual(res.body.mirrorDomains, [K.repository, K.myFiles], 'kept when left out');
+            res = await connect({ mirrorDomains: [] }).expect(200);
+            assert.deepEqual(res.body.mirrorDomains, []);
+            res = await connect({ mirrorDomains: null }).expect(200);
+            assert.equal(res.body.mirrorDomains, null);
+            assert.equal((await request(app).get('/hydrus').set(as(BOB)).expect(200)).body.mirrorDomains, null);
+        });
+
+        it('a sync refuses to start while a mirrored domain is gone from Hydrus, changing nothing', async () => {
+            await connect({ accessKey: KEY, mirrorDomains: [K.repository] }).expect(201);
+            fake.services = fake.services.filter(service => service.key !== K.repository);
+            fake.addFile('a'.repeat(64), { domains: [K.myFiles], tags: { [K.myTags]: ['cat'] } });
+            const before = await db.get('SELECT COUNT(*) AS n FROM Media');
+            const report = await syncNow();
+            assert.equal(report.state, 'failed');
+            assert.match(report.error, /repository-domain.*update the connection/);
+            assert.deepEqual(await db.get('SELECT COUNT(*) AS n FROM Media'), before);
         });
 
         it('rejects a rating service whose scale isn\'t 0 to 5', async () => {

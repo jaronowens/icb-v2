@@ -52,7 +52,7 @@ describe('loaned media in media responses', () => {
 
     it('prefers a local file to Hydrus', async () => {
         await connect();
-        const [local] = (await request(app).get('/media').expect(200)).body;
+        const [local] = (await request(app).get('/media').expect(200)).body.items;
         await db.run(`INSERT INTO HydrusFiles (mediaID, extension, isVideo, size, inHydrus, seenAt) VALUES (?, 'png', 0, 1, 1, 1)`, [local.id]);
         const res = await request(app).get(`/media/${local.id}`).expect(200);
         assert.equal(res.body.fileSource, 'local');
@@ -60,19 +60,22 @@ describe('loaned media in media responses', () => {
         assert.ok(res.body.files.length > 0);
     });
 
-    it('marks every GET /media node as local and leaves loaned rows out', async () => {
-        await connect();
+    it('lists loaned rows in GET /media only while there is a connection (specs/19-hydrus-mirror)', async () => {
         const [loaned] = await insertLoanedTestMedia(db, 1);
-        const res = await request(app).get('/media').expect(200);
-        assert.ok(res.body.length > 0);
-        assert.ok(res.body.every(node => node.fileSource === 'local'));
-        assert.ok(!res.body.some(node => node.id === loaned.id));
+        const sources = async () => new Map<number, string>((await request(app).get('/media?count=500').expect(200)).body.items
+            .map(node => [node.id, node.fileSource]));
+        let found = await sources();
+        assert.ok(found.size > 0 && [...found.values()].every(source => source === 'local'));
+        assert.ok(!found.has(loaned.id), 'no connection: no file, so no match');
+        await connect();
+        found = await sources();
+        assert.equal(found.get(loaned.id), 'hydrus');
     });
 
     it('applies the rule in collections, covers included', async () => {
         await connect();
         const [loaned] = await insertLoanedTestMedia(db, 1, { extension: 'png' });
-        const [local] = (await request(app).get('/media').expect(200)).body;
+        const [local] = (await request(app).get('/media').expect(200)).body.items;
         const created = (await request(app).post('/collection').send({ name: 'mixed', media: [loaned.id, local.id], coverMediaID: loaned.id }).expect(201)).body;
         const res = await request(app).get(`/collection/${created.id}`).expect(200);
         assert.deepEqual(res.body.media.map(node => node.fileSource), ['hydrus', 'local']);
@@ -89,7 +92,7 @@ describe('loaned media in media responses', () => {
     it('leaves rows Hydrus has out of GET /media/unmounted, with or without a connection', async () => {
         const [loaned] = await insertLoanedTestMedia(db, 1);
         const [gone] = await insertLoanedTestMedia(db, 1, { inHydrus: false });
-        const ids = async () => (await request(app).get('/media/unmounted').expect(200)).body.map(node => node.id);
+        const ids = async () => (await request(app).get('/media/unmounted').expect(200)).body.items.map(node => node.id);
         assert.ok(!(await ids()).includes(loaned.id));
         assert.ok((await ids()).includes(gone.id));
         await connect();

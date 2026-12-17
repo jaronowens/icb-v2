@@ -23,7 +23,7 @@ const DEFAULT_URL: string = 'http://localhost:45869';
 const MY_TAGS_KEY: string = '6c6f63616c2074616773';
 /* GET /hydrus checks the connection live; it shouldn't hang on a Hydrus that's gone. */
 const STATUS_TIMEOUT_MS: number = 5000;
-const BODY_KEYS = ['url', 'accessKey', 'userID', 'tagServices', 'pushTagService', 'ratingService', 'reactionService', 'importDirectory'];
+const BODY_KEYS = ['url', 'accessKey', 'userID', 'tagServices', 'pushTagService', 'ratingService', 'reactionService', 'importDirectory', 'mirrorDomains'];
 const SYNC_KEYS = ['dryRun', 'media'];
 
 type Permission = { id: number, name: string };
@@ -41,13 +41,13 @@ const ACTION_PERMISSIONS: Permission[] = [
 ];
 
 /* The connection as clients see it: no access key, and importDirectory always present (null when unset). */
-type ConnectionView = Omit<HydrusConnection, 'accessKey' | 'importDirectory'> & { importDirectory: string | null, hasAccessKey: true };
+type ConnectionView = Omit<HydrusConnection, 'accessKey' | 'importDirectory' | 'mirrorDomains'> & { importDirectory: string | null, mirrorDomains: string[] | null, hasAccessKey: true };
 type ConnectionState = HydrusConnectionStatus['state'];
 /* GET and PUT /hydrus: a wire type, in api-types/hydrus.ts. */
 type ConnectionStatus = HydrusConnectionStatus;
 
 /* The connection without its access key. Nothing else of the connection leaves the server. */
-const toView = ({ accessKey, ...rest }: HydrusConnection): ConnectionView => ({ ...rest, importDirectory: rest.importDirectory ?? null, hasAccessKey: true });
+const toView = ({ accessKey, ...rest }: HydrusConnection): ConnectionView => ({ ...rest, importDirectory: rest.importDirectory ?? null, mirrorDomains: rest.mirrorDomains ?? null, hasAccessKey: true });
 
 /* The permissions in `wanted` the key lacks. By default, everything Mimi can use, as GET /hydrus reports it. */
 const missingPermissions = (access: HydrusAccess, wanted: Permission[] = [...REQUIRED_PERMISSIONS, ...ACTION_PERMISSIONS]): string[] => access.permitsEverything
@@ -162,6 +162,12 @@ const parseConnectionBody = (body: unknown): Partial<HydrusConnection> => {
         }
         result.importDirectory = input.importDirectory as string | null;
     }
+    if (input.mirrorDomains !== undefined) {
+        if (input.mirrorDomains !== null && (!Array.isArray(input.mirrorDomains) || !input.mirrorDomains.every(isServiceKey))) {
+            throw createError(400, 'mirrorDomains must be an array of file domain service keys, or null for every local file domain');
+        }
+        result.mirrorDomains = input.mirrorDomains === null ? null : [...new Set(input.mirrorDomains as string[])];
+    }
     for (const key of ['ratingService', 'reactionService'] as const) {
         if (input[key] !== undefined) {
             if (input[key] !== null && !isServiceKey(input[key])) {
@@ -254,7 +260,13 @@ const saveConnection = async (
     }
 
     const importDirectory = input.importDirectory !== undefined ? input.importDirectory : existing?.importDirectory ?? null;
-    const connection: HydrusConnection = { url, accessKey, userID, tagServices, pushTagService, ratingService, reactionService, importDirectory };
+    // null (or never set) mirrors every local file domain, worked out at each sync (specs/19-hydrus-mirror)
+    const mirrorDomains = input.mirrorDomains !== undefined ? input.mirrorDomains : existing?.mirrorDomains ?? null;
+    const badDomain = mirrorDomains?.find(key => byKey.get(key)?.type !== SERVICE_TYPES.localFileDomain);
+    if (badDomain !== undefined) {
+        throw createError(400, `mirrorDomains: ${badDomain} isn't a local file domain in Hydrus`);
+    }
+    const connection: HydrusConnection = { url, accessKey, userID, tagServices, pushTagService, ratingService, reactionService, importDirectory, mirrorDomains };
     await withTransaction(db, async () => {
         const removed = (existing?.tagServices ?? []).filter(key => !tagServices.includes(key));
         await deleteHydrusRecordForTagServices(db, removed);

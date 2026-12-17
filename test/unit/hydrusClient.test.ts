@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import * as http from 'node:http';
 import { AddressInfo } from 'node:net';
 import {
-    createHydrusClient, HydrusAuthError, HydrusRequestError, HydrusUnreachableError, fileFacts, isInLocalDomain, HydrusFileMetadata,
+    createHydrusClient, HydrusAuthError, HydrusRequestError, HydrusUnreachableError, fileFacts, isInLocalDomain, fileSighting, HydrusFileMetadata,
 } from '../../service/hydrusClient';
 
 const KEY = 'a'.repeat(64);
@@ -101,7 +101,7 @@ describe('hydrusClient', () => {
                 metadata: [
                     {
                         file_id: 53, hash: 'h1',
-                        file_services: { current: { 'my-files': {}, 'all-local': {} }, deleted: { repo: {} } },
+                        file_services: { current: { 'my-files': { time_imported: 1764635739 }, 'all-local': {} }, deleted: { repo: {} } },
                         tags: {
                             'my-tags': {
                                 storage_tags: { '0': ['cat', 'dog'], '2': ['gone'] },
@@ -121,10 +121,11 @@ describe('hydrusClient', () => {
         assert.equal(stub.seen[0].query.get('include_services_object'), 'false');
         assert.equal(metadata[0].known, true);
         assert.deepEqual(metadata[0].currentFileServices, ['my-files', 'all-local']);
+        assert.deepEqual(metadata[0].importTimes, { 'my-files': 1764635739 }, 'a service with no time_imported is left out');
         assert.deepEqual([...metadata[0].storageTags], [['my-tags', ['cat', 'dog']], ['dl-tags', []]]);
         assert.deepEqual(metadata[0].displayTags.get('my-tags'), ['cat', 'dog', 'animal']);
         assert.deepEqual(metadata[0].ratings, { score: 3, favorites: null });
-        assert.deepEqual(metadata[1], { hash: 'h2', known: false, currentFileServices: [], storageTags: new Map(), displayTags: new Map(), ratings: {},
+        assert.deepEqual(metadata[1], { hash: 'h2', known: false, currentFileServices: [], importTimes: {}, storageTags: new Map(), displayTags: new Map(), ratings: {},
             mime: null, size: null, width: null, height: null });
     });
 
@@ -313,7 +314,7 @@ describe('hydrusClient', () => {
 
     it('describes supported files and tells which are in a local domain', () => {
         const meta = (mime: string | null, known = true): HydrusFileMetadata => ({
-            hash: 'h', known, currentFileServices: ['my-files', 'trash'], storageTags: new Map(), displayTags: new Map(), ratings: {},
+            hash: 'h', known, currentFileServices: ['my-files', 'trash'], importTimes: {}, storageTags: new Map(), displayTags: new Map(), ratings: {},
             mime, size: 5, width: 1, height: 2,
         });
         assert.deepEqual(fileFacts(meta('image/jpeg')), { extension: 'jpg', isVideo: false, width: 1, height: 2, size: 5 });
@@ -325,5 +326,21 @@ describe('hydrusClient', () => {
         assert.equal(isInLocalDomain(meta('image/png'), new Set(['my-files'])), true);
         assert.equal(isInLocalDomain(meta('image/png'), new Set(['repo'])), false);
         assert.equal(isInLocalDomain(meta('image/png', false), new Set(['my-files'])), false);
+    });
+
+    it('sums a metadata read up as a sighting: local domains only, and the earliest of their import times in ms', () => {
+        const meta: HydrusFileMetadata = {
+            hash: 'h', known: true, currentFileServices: ['repo', 'my-files', 'all-local', 'trash'],
+            importTimes: { 'repo': 200, 'my-files': 300, 'all-local': 100 }, storageTags: new Map(), displayTags: new Map(),
+            ratings: {}, mime: 'image/png', size: 5, width: 1, height: 2,
+        };
+        const local = new Set(['my-files', 'repo', 'other']);
+        assert.deepEqual(fileSighting(7, meta, local, 9), {
+            mediaID: 7, facts: { extension: 'png', isVideo: false, width: 1, height: 2, size: 5 }, inHydrus: true,
+            domains: ['my-files', 'repo'], importedAt: 200_000, seenAt: 9,
+        });
+        assert.deepEqual(fileSighting(7, { ...meta, currentFileServices: ['trash'] }, local, 9),
+            { mediaID: 7, facts: { extension: 'png', isVideo: false, width: 1, height: 2, size: 5 }, inHydrus: false, domains: [], importedAt: null, seenAt: 9 });
+        assert.deepEqual(fileSighting(7, undefined, local, 9), { mediaID: 7, facts: null, inHydrus: false, domains: [], importedAt: null, seenAt: 9 });
     });
 });

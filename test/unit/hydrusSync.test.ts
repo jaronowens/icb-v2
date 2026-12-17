@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import { createTestDb, insertTestMedia, insertTagLink, insertTestUser } from '../helpers';
 import { FakeHydrus, HYDRUS_KEYS as K } from '../helpers/fakeHydrus';
 import { runSync, newReport, syncNewRowsInTransaction } from '../../service/hydrusSync';
-import { upsertHydrusFiles, getHydrusFilesForMedia } from '../../repository/hydrusFiles';
+import { upsertHydrusFiles, getHydrusFilesForMedia, getHydrusFileDomains } from '../../repository/hydrusFiles';
 import { withTransaction } from '../../util/transaction';
 import { createHydrusSyncJob } from '../../service/hydrusSyncJob';
 import { HydrusConnection, getHydrusRecords, writeHydrusRecord } from '../../repository/hydrus';
@@ -67,7 +67,7 @@ describe('hydrusSync', () => {
         assert.equal(report.dryRun, true);
         assert.deepEqual(report.totals, {
             checked: 4, linked: 2, mimiTagsAdded: 2, mimiTagsRemoved: 0, hydrusTagsAdded: 1, hydrusTagsRemoved: 0,
-            mimiRatingsChanged: 1, hydrusRatingsChanged: 2, conflicts: 1, skippedItems: 0,
+            mimiRatingsChanged: 1, hydrusRatingsChanged: 2, conflicts: 1, skippedItems: 0, created: 0, pruned: 0,
         });
     });
 
@@ -98,7 +98,8 @@ describe('hydrusSync', () => {
         const again = await sync();
         assert.deepEqual(again.items, []);
         assert.equal(again.totals.mimiTagsAdded + again.totals.hydrusTagsAdded + again.totals.mimiRatingsChanged + again.totals.hydrusRatingsChanged, 0);
-        assert.deepEqual(fake.calls.slice(calls).map(call => call.method), ['getServices', 'getMetadata'], 'no writes');
+        // the listing searches each mirrored domain (my files and repository), then the combined domains for the order
+        assert.deepEqual(fake.calls.slice(calls).map(call => call.method), ['getServices', 'searchFiles', 'searchFiles', 'searchFiles', 'getMetadata'], 'no writes');
     });
 
     it('copies later changes each way: the worked example', async () => {
@@ -298,18 +299,22 @@ describe('hydrusSync', () => {
     describe('HydrusFiles (specs/18-hydrus-loaned-media)', () => {
         const facts = { extension: 'png', isVideo: false, width: 1, height: 1, size: 1, inHydrus: true, seenAt: 0 };
 
-        it('refreshes the rows that exist, from every metadata read, and makes none', async () => {
+        it('records every row Hydrus has, local rows included, with its domains and import time (specs/19-hydrus-mirror)', async () => {
             await upsertHydrusFiles(db, [{ mediaID: ids[0], ...facts }, { mediaID: ids[1], ...facts }]);
-            fake.addFile(hashes[0], { mime: 'image/jpeg', width: 30, height: 40, bytes: Buffer.from('12345') });
+            fake.addFile(hashes[0], { mime: 'image/jpeg', width: 30, height: 40, bytes: Buffer.from('12345'), domains: [K.myFiles, K.repository], importedAt: 1_700_000_500 });
             fake.addFile(hashes[1], { domains: [K.trash] });
             fake.addFile(hashes[2]);
             await sync();
             const rows = await getHydrusFilesForMedia(db, ids);
-            assert.deepEqual([...rows.keys()].sort(), [ids[0], ids[1]], 'only rows that had one');
+            assert.deepEqual([...rows.keys()].sort((a, b) => a - b), [ids[0], ids[1], ids[2]], 'the local row Hydrus has gets one too');
             const first = rows.get(ids[0]);
-            assert.deepEqual({ ...first, seenAt: 0 }, { mediaID: ids[0], extension: 'jpg', isVideo: false, width: 30, height: 40, size: 5, inHydrus: true, seenAt: 0 });
+            assert.deepEqual({ ...first, seenAt: 0 }, { mediaID: ids[0], extension: 'jpg', isVideo: false, width: 30, height: 40, size: 5, inHydrus: true, seenAt: 0, importedAt: 1_700_000_500_000 });
             assert.ok(first.seenAt > 0);
             assert.equal(rows.get(ids[1]).inHydrus, false, 'a file only in the trash is no longer in Hydrus');
+            const domains = await getHydrusFileDomains(db, ids);
+            assert.deepEqual(domains.get(ids[0]), [K.myFiles, K.repository].sort());
+            assert.equal(domains.has(ids[1]), false, 'the trash is no domain');
+            assert.deepEqual(domains.get(ids[2]), [K.myFiles]);
         });
 
         it('marks a file Hydrus has never seen as gone, keeping its facts', async () => {

@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 
 /* Schema version, stored in PRAGMA user_version. Bump it and add an entry to `migrations` to change the schema. */
-const CURRENT_VERSION: number = 4;
+const CURRENT_VERSION: number = 5;
 
 /*
  * Stored in PRAGMA application_id by migration 1. Databases from before the schema reset (specs/cleanup) don't have it,
@@ -247,6 +247,19 @@ const migrations: Record<number, (db) => Promise<void>> = {
             size INTEGER NOT NULL,
             inHydrus BOOL NOT NULL,
             seenAt INTEGER NOT NULL)`);
+    },
+    5: async (db) => {
+        // The Hydrus mirror (specs/19-hydrus-mirror). tagsEditedAt is when a media item's tags were last edited in Mimi
+        // on their own (PUT /media/:id), in ms: it keeps a mirrored row from being pruned. importedAt is the earliest
+        // time_imported across Hydrus's local file domains, in ms. HydrusFileDomains lists the local file domains (type
+        // 2) a file was in when Mimi last read it, for GET /media's domain filter and for pruning.
+        await db.run('ALTER TABLE Media ADD COLUMN tagsEditedAt INTEGER');
+        await db.run('ALTER TABLE HydrusFiles ADD COLUMN importedAt INTEGER');
+        await db.run(`CREATE TABLE HydrusFileDomains (
+            mediaID INTEGER NOT NULL REFERENCES Media(id),
+            serviceKey TEXT NOT NULL,
+            PRIMARY KEY (mediaID, serviceKey))`);
+        await db.run('CREATE INDEX idx_hydrusfiledomains_service ON HydrusFileDomains(serviceKey, mediaID)');
     },
 };
 

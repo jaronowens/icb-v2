@@ -10,11 +10,11 @@ describe('GET /media search', () => {
     before(async () => {
         ({ app, db } = await createTestApp());
         await tagFixtures(app);
-        all = (await request(app).get('/media').expect(200)).body;
+        all = (await request(app).get('/media').expect(200)).body.items;
     });
     after(async () => { await db.close(); });
 
-    const search = async (qs: string): Promise<any[]> => (await request(app).get(`/media?${qs}`).expect(200)).body;
+    const search = async (qs: string): Promise<any[]> => (await request(app).get(`/media?${qs}`).expect(200)).body.items;
     const names = (entries: any[]): string[] => entries.map(entry => entry.name);
     const ids = (entries: any[]): number[] => entries.map(entry => entry.id);
     /* ids from the unfiltered list that satisfy a predicate, in the same (id) order. */
@@ -72,7 +72,7 @@ describe('GET /media search', () => {
         });
 
         it('returns everything when count is larger than the result set', async () => {
-            assert.deepEqual(await search('count=9999'), all);
+            assert.deepEqual(await search('count=500'), all);
         });
 
         it('rejects invalid counts', async () => {
@@ -128,7 +128,7 @@ describe('GET /media search', () => {
         });
 
         it('returns [] when the hash exists but another filter rules it out', async () => {
-            await request(app).get(`/media?hash=${known.imageHash}&isVideo=true`).expect(200, []);
+            await request(app).get(`/media?hash=${known.imageHash}&isVideo=true`).expect(200, { total: 0, items: [] });
         });
     });
 
@@ -272,7 +272,7 @@ describe('GET /media with user data', () => {
     });
 
     const as = (user: string) => (qs: string) => request(app).get(`/media${qs ? `?${qs}` : ''}`).set('Authorization', bearer(tokens[user]));
-    const search = async (qs: string, user = A): Promise<any[]> => (await as(user)(qs).expect(200)).body;
+    const search = async (qs: string, user = A): Promise<any[]> => (await as(user)(qs).expect(200)).body.items;
     /* The ids of the entries at these positions of the full list. */
     const at = (...positions: number[]) => positions.map(position => id[position]);
     /* The ids of every entry whose position satisfies the predicate, in id order. */
@@ -639,7 +639,7 @@ describe('/media and the token', () => {
             await unauthorized(request(app).get('/media').set('Authorization', 'Bearer nope'));
             await unauthorized(request(app).get('/media').set('Authorization', 'garbage'));
             const res = await request(app).get('/media').set('Authorization', bearer(tokens['lenny_face'])).expect(200);
-            assert.deepEqual(res.body, media);
+            assert.deepEqual(res.body.items, media);
         });
 
         it('changes nothing when PUT /media/:id is refused', async () => {
@@ -673,12 +673,12 @@ describe('/media and the token', () => {
         after(async () => { await db.close(); });
 
         it('works without a token for every route, user data included', async () => {
-            const all = (await request(app).get('/media').expect(200)).body;
+            const all = (await request(app).get('/media').expect(200)).body.items;
             const id = all[0].id;
             await request(app).get('/media/unmounted').expect(200);
             await request(app).get(`/media/${id}`).expect(200);
             await request(app).patch('/user/media').send([{ mediaID: id, rating: 3, reaction: 'like', inc: { picks: 2 } }]).expect(200);
-            const got = (await request(app).get('/media?include=user&reaction=like&sort=picks').expect(200)).body;
+            const got = (await request(app).get('/media?include=user&reaction=like&sort=picks').expect(200)).body.items;
             assert.deepEqual(got.map(entry => entry.id), [id]);
             assert.deepEqual(got[0].user, { rating: 3, reaction: 'like', views: 0, chances: 0, picks: 2 });
             await request(app).put(`/media/${id}?tags=${encodeURIComponent(JSON.stringify(['a']))}`).expect(200);
@@ -688,7 +688,7 @@ describe('/media and the token', () => {
         });
 
         it('serves the image files and thumbnails without a token', async () => {
-            const [entry] = (await request(app).get('/media?extension=png&name=scene-a').expect(200)).body;
+            const [entry] = (await request(app).get('/media?extension=png&name=scene-a').expect(200)).body.items;
             await request(app).get(new URL(entry.imageURL).pathname).expect(200);
             await request(app).get(new URL(entry.previewURL).pathname).expect(200);
         });

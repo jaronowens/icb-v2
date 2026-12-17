@@ -108,7 +108,7 @@ const tagsQuery = (tags: string[]): string => `tags=${encodeURIComponent(JSON.st
 /* Tags every fixture Media row with its tags from fixtures/tags.ts, through PUT /media/:id. Needs a synced app. */
 const tagFixtures = async (app) => {
     const res = await request(app).get('/media').expect(200);
-    for (const entry of res.body) {
+    for (const entry of res.body.items) {
         const tags = FIXTURE_TAGS[entry.name];
         if (tags) {
             await request(app).put(`/media/${entry.id}?${tagsQuery(tags)}`).expect(200);
@@ -162,7 +162,7 @@ const insertMountedTestMedia = async (db, count: number, { isVideo = false } = {
  * Inserts `count` loaned Media rows (specs/18-hydrus-loaned-media): unmounted, type 'Hydrus', with a HydrusFiles row.
  * Returns their IDs and hashes, in order.
  */
-const insertLoanedTestMedia = async (db, count: number, { extension = 'png', inHydrus = true, hashes = [] as string[] } = {}): Promise<{ id: number, hash: string }[]> => {
+const insertLoanedTestMedia = async (db, count: number, { extension = 'png', inHydrus = true, hashes = [] as string[], domains = [] as string[] } = {}): Promise<{ id: number, hash: string }[]> => {
     const rows: { id: number, hash: string }[] = [];
     for (let i = 0; i < count; i++) {
         const hash = hashes[i] ?? randomBytes(32).toString('hex');
@@ -171,6 +171,9 @@ const insertLoanedTestMedia = async (db, count: number, { extension = 'png', inH
             `INSERT INTO HydrusFiles (mediaID, extension, isVideo, width, height, size, inHydrus, seenAt) VALUES (?, ?, ?, 640, 480, 1234, ?, 1)`,
             [lastID, extension, ['mp4', 'webm'].includes(extension) ? 1 : 0, inHydrus ? 1 : 0]
         );
+        for (const key of domains) {
+            await db.run('INSERT INTO HydrusFileDomains (mediaID, serviceKey) VALUES (?, ?)', [lastID, key]);
+        }
         rows.push({ id: lastID, hash });
     }
     return rows;
@@ -219,7 +222,7 @@ const createMultiUserApp = async (options = {}) => {
     for (const { username } of FIXTURE_USERS) {
         tokens[username] = await loginAs(app, username);
     }
-    const media: any[] = (await request(app).get('/media').set('Authorization', bearer(tokens[FIXTURE_USERS[0].username])).expect(200)).body;
+    const media: any[] = (await request(app).get('/media').set('Authorization', bearer(tokens[FIXTURE_USERS[0].username])).expect(200)).body.items;
     return { app, db, ...rest, tokens, media };
 }
 
@@ -232,7 +235,7 @@ const createMultiUserApp = async (options = {}) => {
  */
 const createFixtureCollections = async (app, tokens: Record<string, string>) => {
     const res = await request(app).get('/media').set('Authorization', bearer(Object.values(tokens)[0])).expect(200);
-    const idsByName = new Map<string, number>(res.body.map(entry => [entry.name, entry.id]));
+    const idsByName = new Map<string, number>(res.body.items.map(entry => [entry.name, entry.id]));
     for (const group of SAME_MEDIA_FILES) {
         const id = group.map(name => idsByName.get(name)).find(id => id !== undefined);
         group.forEach(name => idsByName.set(name, id));
@@ -262,7 +265,17 @@ const createFixtureCollections = async (app, tokens: Record<string, string>) => 
     return created;
 }
 
+/*
+ * Runs a full Hydrus sync through the API and waits for it to finish. Since specs/19-hydrus-mirror the sync is what makes
+ * loaned rows, so tests that need some run this after adding files to the fake. `headers` authenticate the linked user.
+ */
+const syncHydrus = async (app, headers: Record<string, string> = {}): Promise<void> => {
+    await request(app).post('/hydrus/sync').set(headers).send({}).expect(202);
+    await app.locals.hydrusSync.whenIdle();
+}
+
 export {
+    syncHydrus,
     insertMountedTestMedia, TEST_ORIGIN,
     FIXTURES_PATH, fixtureDirectories, createTestDb, createTestApp, testThumbnailDir, deferred, tagsQuery, tagFixtures,
     insertTagLink, insertTestMedia, insertLoanedTestMedia, insertTestUser, DEFAULT_TEST_PIN, createFixtureUsers, loginAs, bearer, createMultiUserApp, createFixtureCollections,

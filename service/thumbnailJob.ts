@@ -1,5 +1,8 @@
 import * as fs from 'node:fs/promises';
 import { getMediaNeedingThumbnail } from '../repository/media';
+import { getHydrusConnection } from '../repository/hydrus';
+import { HydrusClientFactory } from './hydrusClient';
+import { hydrusFileLoader } from './hydrusFilesService';
 import { IDLE_STATUS, JobStatus } from './jobStatus';
 import { ThumbnailError, ThumbnailService } from './thumbnailService';
 import { THUMBNAIL_SIZE, THUMBNAIL_TYPES } from './thumbnailSettings';
@@ -17,6 +20,11 @@ interface ThumbnailJob {
 type ThumbnailJobOptions = {
     /* Called after each pass, with the number of thumbnails it needed to make. For tests. */
     onPassEnd?: (handled: number) => void,
+    /*
+     * Makes Hydrus clients, so the job also covers loaned images while a connection exists (specs/19-hydrus-mirror).
+     * Without it the job covers local files only.
+     */
+    hydrusClientFactory?: HydrusClientFactory,
 };
 
 const PROGRESS_INTERVAL: number = 100;
@@ -33,21 +41,30 @@ const exists = async (file: string): Promise<boolean> => {
 }
 
 /**
- * The background job that warms the thumbnail cache (specs/10-thumbnails). Each pass looks up the mounted Media rows
- * that could have a thumbnail, checks which thumbnail files are missing (the file existing is the record, so deleting
- * the cache folder rebuilds it), and makes those through `thumbnails`, at background priority so requests jump ahead.
- * bin/www.ts triggers it when the perceptual hash job goes idle. `db` may be the connection or the promise for one.
+ * The background job that warms the thumbnail cache (specs/10-thumbnails). Each pass looks up the Media rows that could
+ * have a thumbnail (mounted ones, and loaned images while a Hydrus connection exists: specs/19-hydrus-mirror), checks
+ * which thumbnail files are missing (the file existing is the record, so deleting the cache folder rebuilds it), and
+ * makes those through `thumbnails`, at background priority so requests jump ahead. A loaned image is downloaded whole
+ * from Hydrus; one that can't be decoded is skipped until restart, so each pass doesn't download it again.
+ * bin/www.ts triggers it when the perceptual hash job goes idle, and app.ts after a Hydrus sync. `db` may be the
+ * connection or the promise for one.
  */
-const createThumbnailJob = (db, thumbnails: ThumbnailService, { onPassEnd }: ThumbnailJobOptions = {}): ThumbnailJob => {
+const createThumbnailJob = (db, thumbnails: ThumbnailService, { onPassEnd, hydrusClientFactory }: ThumbnailJobOptions = {}): ThumbnailJob => {
     let status: JobStatus = { ...IDLE_STATUS };
     let pending = false;
     let loop: Promise<void> | null = null;
+    // loaned images that couldn't be decoded, by hash. In memory only: a restart tries them once more
+    const undecodable = new Set<string>();
 
     /* Makes every missing thumbnail. Returns how many were missing. */
     const runPass = async (): Promise<number> => {
         const connection = await db;
-        const rows = await getMediaNeedingThumbnail(connection, THUMBNAIL_TYPES, UNHASHABLE);
-        const wanted = rows.map(row => ({ hex: row.imageHash, source: row.source }));
+        const hydrus = hydrusClientFactory ? await getHydrusConnection(connection) : undefined;
+        const client = hydrus && hydrusClientFactory ? hydrusClientFactory(hydrus) : null;
+        const rows = await getMediaNeedingThumbnail(connection, THUMBNAIL_TYPES, UNHASHABLE, { includeLoaned: client !== null });
+        const wanted = rows
+            .filter(row => row.source !== null || !undecodable.has(row.imageHash))
+            .map(row => ({ hex: row.imageHash, source: row.source ?? hydrusFileLoader(client!, row.imageHash), loaned: row.source === null }));
 
         const missing: typeof wanted = [];
         for (let i = 0; i < wanted.length; i += STAT_BATCH_SIZE) {
@@ -64,16 +81,20 @@ const createThumbnailJob = (db, thumbnails: ThumbnailService, { onPassEnd }: Thu
 
         // all at once: the service's limiter queues them, and a request for one of them shares its in-flight promise
         let failed = 0;
-        await Promise.all(missing.map(async ({ hex, source }) => {
+        await Promise.all(missing.map(async ({ hex, source, loaned }) => {
             try {
                 await thumbnails.ensure(hex, THUMBNAIL_SIZE, source, 'background');
             } catch (err) {
                 // 'removed': deleted during the pass (specs/17-media-deletion), so nothing to make and nothing failed
                 if (!(err instanceof ThumbnailError && err.kind === 'removed')) {
                     failed++;
-                    // read and decode failures are left for the next pass; anything else is the cache folder
+                    // read and decode failures are left for the next pass (a loaned image's decode failure, until
+                    // restart); anything else is the cache folder
                     const kind = err instanceof ThumbnailError ? err.kind : 'write';
-                    console.warn(`Could not make a thumbnail for ${source} (${kind}): ${err.message}`);
+                    if (loaned && kind === 'decode') {
+                        undecodable.add(hex);
+                    }
+                    console.warn(`Could not make a thumbnail for ${loaned ? `Hydrus file ${hex}` : source} (${kind}): ${err.message}`);
                 }
             }
             status.done++;

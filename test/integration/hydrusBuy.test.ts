@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import request from 'supertest';
-import { createTestApp, FIXTURES_PATH, fixtureDirectories, TEST_ORIGIN } from '../helpers';
+import { createTestApp, FIXTURES_PATH, fixtureDirectories, TEST_ORIGIN, syncHydrus } from '../helpers';
 import { FakeHydrus, HYDRUS_KEYS as K } from '../helpers/fakeHydrus';
 import { startup } from '../../service/startupService';
 
@@ -30,9 +30,10 @@ describe('buying loaned media', () => {
         fs.rmSync(importDir, { recursive: true, force: true });
     });
 
-    /* Adds files to the fake and makes their loaned rows through a search. Returns the nodes, in the order given. */
+    /* Adds files to the fake, makes their loaned rows with a sync and finds them with a search. Returns the nodes, in the order given. */
     const loan = async (...files: { bytes: Buffer, mime: string, tags?: string[] }[]): Promise<any[]> => {
         const hashes = files.map(({ bytes, mime, tags = [] }) => fake.addFileFromBytes(bytes, { mime, tags: { [K.myTags]: tags } }));
+        await syncHydrus(app);
         const res = await request(app).get('/hydrus/files').expect(200);
         return hashes.map(hash => res.body.items.find(item => item.imageHash === hash));
     };
@@ -58,8 +59,10 @@ describe('buying loaned media', () => {
         assert.equal(detail.user.rating, 4);
         assert.deepEqual((await request(app).get(`/collection/${collection.id}`).expect(200)).body.media.map(item => item.id), [node.id]);
         await request(app).get(`/imports/${node.imageHash}.jpg`).expect(200);
-        assert.ok((await request(app).get('/media').expect(200)).body.some(item => item.id === node.id));
+        assert.ok((await request(app).get('/media').expect(200)).body.items.some(item => item.id === node.id));
         assert.ok(await db.get('SELECT 1 FROM HydrusFiles WHERE mediaID = ?', [node.id]), 'HydrusFiles stays');
+        assert.equal((await db.get('SELECT type FROM Media WHERE id = ?', [node.id])).type, 'Local',
+            'a bought row is kept by the mirror (specs/19-hydrus-mirror)');
     });
 
     it('reports already local and not loaned, and one failure doesn\'t stop the rest', async () => {

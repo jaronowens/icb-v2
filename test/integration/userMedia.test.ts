@@ -12,7 +12,7 @@ describe('/user/media in single-user mode', () => {
     let app, db, media: any[];
     before(async () => {
         ({ app, db } = await createTestApp());
-        media = (await request(app).get('/media').expect(200)).body;
+        media = (await request(app).get('/media').expect(200)).body.items;
     });
     after(async () => { await db.close(); });
 

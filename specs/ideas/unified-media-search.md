@@ -1,3 +1,7 @@
+> **Replaced by [spec 19](../19-hydrus-mirror/spec.md):** instead of a `hydrus=true` parameter, a sync mirrors chosen
+> Hydrus file domains as loaned rows, and `GET /media` returns local and loaned rows together, paged. This note is kept
+> for the history of the decision.
+
 *Noted by Claude while drafting [spec 18](../18-hydrus-loaned-media/spec.md), from the user's comments. This isn't a
 design yet, only a record of the decision and the problems to solve, so it doesn't get lost.*
 

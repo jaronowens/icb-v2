@@ -29,7 +29,7 @@ describe('/rank', () => {
                 await insertTagLink(db, entry.id, tag);
             }
         }
-        media = (await call('get', '/media').expect(200)).body;
+        media = (await call('get', '/media').expect(200)).body.items;
         beidou = byName('__beidou_genshin_impact_drawn_by_packge__26d9f313e83b566da8a9116ec71be5d4.jpg');
         variant1 = byName('image-variant-1.jpg');
         variant2 = byName('image-variant-2.jpg');
@@ -177,7 +177,7 @@ describe('/rank', () => {
         });
 
         it('sort=rank orders by rank score, unscored last, and include=rank adds rankScore', async () => {
-            const { body } = await call('get', '/media?sort=rank&include=rank', user).expect(200);
+            const body = (await call('get', '/media?sort=rank&include=rank', user).expect(200)).body.items;
             const scores = body.map(node => node.rankScore);
             assert.equal(body[0].id, beidou);
             const scored = scores.filter(score => score !== null);
@@ -185,21 +185,21 @@ describe('/rank', () => {
             assert.ok(scores.slice(scored.length).every(score => score === null), 'unscored media come last');
             assert.equal(body.find(node => node.id === roxanne).rankScore, null);
             // without include=rank there's no rankScore, even when sorting by it
-            assert.ok(!('rankScore' in (await call('get', '/media?sort=rank&count=1', user).expect(200)).body[0]));
+            assert.ok(!('rankScore' in (await call('get', '/media?sort=rank&count=1', user).expect(200)).body.items[0]));
         });
 
         it('combines include=user,rank, and gives each user their own scores', async () => {
-            const { body } = await call('get', `/media?include=rank,user&${tagsQuery(['beidou'])}`, user).expect(200);
+            const body = (await call('get', `/media?include=rank,user&${tagsQuery(['beidou'])}`, user).expect(200)).body.items;
             assert.ok(body[0].rankScore > 0);
             assert.ok('user' in body[0]);
-            const other = (await call('get', `/media?include=rank&${tagsQuery(['beidou'])}`, carol).expect(200)).body;
+            const other = (await call('get', `/media?include=rank&${tagsQuery(['beidou'])}`, carol).expect(200)).body.items;
             assert.notEqual(other[0].rankScore, body[0].rankScore);
         });
 
         it('works through a saved search and on GET /media/:id', async () => {
             const saved = await call('post', '/search', user).send({ name: 'By rank', query: { sort: 'rank' } }).expect(201);
-            const viaSearch = (await call('get', `/search/${saved.body.id}/media?include=rank`, user).expect(200)).body;
-            const direct = (await call('get', '/media?sort=rank&include=rank', user).expect(200)).body;
+            const viaSearch = (await call('get', `/search/${saved.body.id}/media?include=rank`, user).expect(200)).body.items;
+            const direct = (await call('get', '/media?sort=rank&include=rank', user).expect(200)).body.items;
             assert.deepEqual(viaSearch, direct);
             const detail = (await call('get', `/media/${beidou}?include=rank`, user).expect(200)).body;
             assert.equal(detail.rankScore, direct[0].rankScore);

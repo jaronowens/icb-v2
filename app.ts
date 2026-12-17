@@ -105,7 +105,8 @@ function createApp({ db, directories, ready, perceptualHashing, thumbnails, thum
   app.locals.thumbnails = thumbnails;
   app.locals.thumbnailJob = thumbnailJob;
   app.locals.hydrusClientFactory = hydrusClientFactory ?? ((settings) => createHydrusClient(settings));
-  app.locals.hydrusSync = hydrusSync ?? createHydrusSyncJob(db);
+  // a sync prunes thumbnails with the rows it removes, and new loaned images get theirs from the thumbnail job after it
+  app.locals.hydrusSync = hydrusSync ?? createHydrusSyncJob(db, { thumbnails: thumbnails ?? null, onFinish: () => thumbnailJob?.trigger() });
   // The rejection handler also marks the promise as handled, so a failed startup is never an unhandled rejection
   ready.then(
     () => { app.locals.dbStatus = 'ready'; },

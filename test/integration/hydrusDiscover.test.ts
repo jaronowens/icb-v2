@@ -9,7 +9,10 @@ import { FakeHydrus, HYDRUS_KEYS as K } from '../helpers/fakeHydrus';
 
 const KEY = 'ab'.repeat(32);
 
-/* The spec's worked example (specs/18-hydrus-loaned-media, "Worked example: Discover"), end to end with the fake Hydrus. */
+/*
+ * Spec 18's worked example (specs/18-hydrus-loaned-media, "Worked example: Discover"), end to end with the fake Hydrus.
+ * Since specs/19-hydrus-mirror the rows come from a sync's mirror rather than from the search itself.
+ */
 describe('the spec\'s worked example: Discover', () => {
     let app, db, fake: FakeHydrus, importDir: string;
 
@@ -32,6 +35,8 @@ describe('the spec\'s worked example: Discover', () => {
             hashes.push(fake.addFileFromBytes(bytes, { mime: 'image/png', domains: [K.repository], tags: { [K.myTags]: ['landscape', `artist:${i % 2 ? 'a' : 'b'}`] } }));
         }
         await request(app).put('/hydrus').send({ accessKey: KEY, importDirectory: 'imports' }).expect(201);
+        await request(app).post('/hydrus/sync').send({}).expect(202);
+        await app.locals.hydrusSync.whenIdle();
 
         // 1. Discover asks for a random batch, with user data and rank scores
         const found = (await request(app).get(`/hydrus/files?domain=${K.repository}&sort=random&count=200&include=user,rank`).expect(200)).body;
@@ -75,7 +80,7 @@ describe('the spec\'s worked example: Discover', () => {
         // a later search skips the trashed files, even once they're restored in Hydrus
         fake.files.get(ignoredA.imageHash).domains = new Set([K.repository]);
         const later = (await request(app).get(`/hydrus/files?domain=${K.repository}`).expect(200)).body;
-        assert.equal(later.deleted, 1);
+        assert.equal(later.missing, 1);
         assert.ok(!later.items.some(item => item.imageHash === ignoredA.imageHash));
         // the five kept files: the bought ones are local now, the rest still loaned
         assert.equal(later.items.length, 5);

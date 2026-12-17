@@ -19,8 +19,8 @@ describe('/search in single-user mode', () => {
         const created = await request(app).post('/search').send({ name: 'Pngs', query: { extension: 'png' } }).expect(201);
         const id = created.body.id;
         await request(app).get(`/search/${id}`).expect(200);
-        const media = (await request(app).get(`/search/${id}/media`).expect(200)).body;
-        assert.deepEqual(media, (await request(app).get('/media?extension=png').expect(200)).body);
+        const media = (await request(app).get(`/search/${id}/media`).expect(200)).body.items;
+        assert.deepEqual(media, (await request(app).get('/media?extension=png').expect(200)).body.items);
         assert.ok(media.length > 0);
         await request(app).put(`/search/${id}`).send({ description: 'edited' }).expect(200);
         const second = await request(app).post('/search').send({ name: 'Second', query: {} }).expect(201);
@@ -61,7 +61,7 @@ describe('/search in multi-user mode', () => {
                 await put(`/media/${entry.id}?${tagsQuery(tags)}`, U1).expect(200);
             }
         }
-        media = (await get('/media', U1).expect(200)).body;
+        media = (await get('/media', U1).expect(200)).body.items;
     });
     after(async () => { await db.close(); });
 
@@ -381,16 +381,16 @@ describe('/search in multi-user mode', () => {
             const first = media[0].id;
             await call('patch', '/user/media', U1, [{ mediaID: first, reaction: 'like' }]).expect(200);
             const theirs = (await post(U2, { name: 'Likes', query: { reaction: 'like' } }).expect(201)).body.id;
-            assert.deepEqual(ids((await get(`/search/${mine}/media`, U1).expect(200)).body), [first]);
-            assert.deepEqual((await get(`/search/${theirs}/media`, U2).expect(200)).body, []);
+            assert.deepEqual(ids((await get(`/search/${mine}/media`, U1).expect(200)).body.items), [first]);
+            assert.deepEqual((await get(`/search/${theirs}/media`, U2).expect(200)).body.items, []);
         });
     });
 
     describe('GET /search/:id/media', () => {
         const user = U1;
         let search: (query: object, name?: string) => Promise<number>;
-        const media_ = (id: number, qs = '', as = user) => get(`/search/${id}/media${qs ? `?${qs}` : ''}`, as).expect(200).then(res => res.body);
-        const direct = (qs: string, as = user) => get(`/media${qs ? `?${qs}` : ''}`, as).expect(200).then(res => res.body);
+        const media_ = (id: number, qs = '', as = user) => get(`/search/${id}/media${qs ? `?${qs}` : ''}`, as).expect(200).then(res => res.body.items);
+        const direct = (qs: string, as = user) => get(`/media${qs ? `?${qs}` : ''}`, as).expect(200).then(res => res.body.items);
         let count = 0;
 
         before(async () => {
@@ -502,8 +502,8 @@ describe('/search in multi-user mode', () => {
 
         it('a renamed tag still finds its media through the search', async () => {
             const found = await get(`/search/${rename}/media`, U1).expect(200);
-            assert.deepEqual(ids(found.body), ids((await get(`/media?tags=${encodeURIComponent(JSON.stringify(['meta:rotated', 'claude']))}`, U1).expect(200)).body));
-            assert.ok(found.body.length > 0);
+            assert.deepEqual(ids(found.body.items), ids((await get(`/media?tags=${encodeURIComponent(JSON.stringify(['meta:rotated', 'claude']))}`, U1).expect(200)).body.items));
+            assert.ok(found.body.items.length > 0);
         });
 
         it('merging a tag into an existing one rewrites and de-duplicates', async () => {
@@ -531,7 +531,7 @@ describe('/search in multi-user mode', () => {
             assert.equal(after.updatedAt, id.updatedAt);
             // the list endpoint doesn't carry it, and running the search still works (it just matches nothing for the missing tag)
             assert.ok(!('unknownTags' in (await list(U4)).find(item => item.id === id.id)));
-            assert.deepEqual((await get(`/search/${id.id}/media`, U4).expect(200)).body, []);
+            assert.deepEqual((await get(`/search/${id.id}/media`, U4).expect(200)).body.items, []);
             // creating the tag again makes it known again
             await call('post', '/tags/potionomics', U4).expect(201);
             assert.deepEqual([...(await get(`/search/${id.id}`, U4).expect(200)).body.unknownTags].sort(), ['never-existed', 'original']);

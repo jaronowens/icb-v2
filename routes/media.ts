@@ -41,10 +41,10 @@ router.get('/', authenticate, async (req, res) => {
     res.json(await searchMediaNodes(db, res.locals.user, req.query));
 });
 
-/* GET every unmounted media item. Registered before /:id, which would otherwise match it. */
+/* GET one page of the unmounted media items (count, offset). Registered before /:id, which would otherwise match it. */
 router.get('/unmounted', authenticate, async (req, res) => {
     const db = await req.app.locals.db;
-    res.json(await getUnmountedMediaNodes(db));
+    res.json(await getUnmountedMediaNodes(db, req.query));
 });
 
 /*

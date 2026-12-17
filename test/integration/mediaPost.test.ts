@@ -50,7 +50,7 @@ describe('POST /media', () => {
         // the URL is served from the mounted directory
         await request(app).get(new URL(media.imageURL).pathname).expect(200).expect('Content-Type', 'image/jpeg');
 
-        const list = (await request(app).get('/media').expect(200)).body;
+        const list = (await request(app).get('/media').expect(200)).body.items;
         assert.deepEqual(list.map(entry => entry.id), [checkerID]);
     });
 
@@ -83,7 +83,7 @@ describe('POST /media', () => {
         assert.equal(media.isMounted, true);
         assert.equal(media.name, 'scene-a.png');
         assert.deepEqual(media.tags, ['old-tag']);
-        await request(app).get('/media/unmounted').expect(200, []);
+        await request(app).get('/media/unmounted').expect(200, { total: 0, items: [] });
     });
 
     it('accepts an uppercase extension, storing it in lowercase', async () => {

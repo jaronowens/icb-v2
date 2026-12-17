@@ -3,7 +3,7 @@
  * the Hydrus sync (specs/16-hydrus-integration) and loaned media (specs/18-hydrus-loaned-media) need. Uses Node's
  * global fetch.
  */
-import { HydrusFileFacts } from '../repository/hydrusFiles';
+import { HydrusFileFacts, HydrusFileSighting } from '../repository/hydrusFiles';
 import { HYDRUS_MIME_TYPES, isVideoType } from '../util/fileTypes';
 import type { HydrusService as HydrusServiceView } from '../api-types/hydrus';
 
@@ -44,6 +44,7 @@ interface HydrusFileMetadata {
     hash: string;
     known: boolean; // false when Hydrus has never seen the hash (file_id null)
     currentFileServices: string[]; // keys of the file services the file is currently in
+    importTimes: Record<string, number>; // time_imported (seconds) by current file service key, where Hydrus gives one
     storageTags: Map<string, string[]>; // current storage tags, by tag service key
     displayTags: Map<string, string[]>; // current display tags (siblings and parents applied), by tag service key
     ratings: Record<string, number | boolean | null>; // by rating service key
@@ -146,10 +147,23 @@ const currentTags = (byService: Record<string, any> | undefined, field: 'storage
 
 const numberOrNull = (value: unknown): number | null => typeof value === 'number' && Number.isFinite(value) ? value : null;
 
+/* time_imported (seconds) by service key, from file_services.current. Services without a number are left out. */
+const importTimes = (current: Record<string, any> | undefined): Record<string, number> => {
+    const result: Record<string, number> = {};
+    for (const [key, value] of Object.entries(current ?? {})) {
+        const time = numberOrNull(value?.time_imported);
+        if (time !== null) {
+            result[key] = time;
+        }
+    }
+    return result;
+}
+
 const parseMetadata = (item: any): HydrusFileMetadata => ({
     hash: item.hash,
     known: item.file_id !== null && item.file_id !== undefined,
     currentFileServices: Object.keys(item.file_services?.current ?? {}),
+    importTimes: importTimes(item.file_services?.current),
     storageTags: currentTags(item.tags, 'storage_tags'),
     displayTags: currentTags(item.tags, 'display_tags'),
     ratings: item.ratings ?? {},
@@ -173,6 +187,24 @@ const fileFacts = (meta: HydrusFileMetadata | undefined): HydrusFileFacts | null
         return null;
     }
     return { extension, isVideo: isVideoType(extension), width: meta.width, height: meta.height, size: meta.size };
+}
+
+/**
+ * What one metadata read says about a Media row's file, for recordHydrusFiles: its facts, whether it's in a local file
+ * domain, which ones, and the earliest import time among them in ms (Hydrus gives seconds). Virtual services (the
+ * combined domains) are left out of both.
+ */
+const fileSighting = (mediaID: number, meta: HydrusFileMetadata | undefined, localFileDomains: Set<string>, seenAt: number): HydrusFileSighting => {
+    const domains = meta?.known ? meta.currentFileServices.filter(key => localFileDomains.has(key)).sort() : [];
+    const times = domains.map(key => meta!.importTimes[key]).filter(time => time !== undefined);
+    return {
+        mediaID,
+        facts: fileFacts(meta),
+        inHydrus: isInLocalDomain(meta, localFileDomains),
+        domains,
+        importedAt: times.length > 0 ? Math.min(...times) * 1000 : null,
+        seenAt,
+    };
 }
 
 /* Hydrus's file_sort_type values. */
@@ -355,5 +387,5 @@ const createHydrusClient = ({ url, accessKey }: HydrusClientSettings, { timeoutM
 export {
     createHydrusClient, HydrusClient, HydrusClientFactory, HydrusClientSettings, HydrusService, HydrusAccess,
     HydrusFileMetadata, TagActions, HydrusUnreachableError, HydrusAuthError, HydrusRequestError, SERVICE_TYPES, PERMISSIONS,
-    FileSort, SearchOptions, isInLocalDomain, fileFacts, FILE_HEADER_TIMEOUT_MS,
+    FileSort, SearchOptions, isInLocalDomain, fileFacts, fileSighting, FILE_HEADER_TIMEOUT_MS,
 };

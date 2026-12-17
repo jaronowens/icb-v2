@@ -31,11 +31,18 @@ const parseJsonStringArray = (raw: unknown, name: string): string[] => {
 
 const MAX_TAG_TERMS = 100;
 // The filters and sort: what a saved search can store
-const SEARCH_PARAMS = ['name', 'extension', 'isVideo', 'hash', 'tags', 'count', 'reaction', 'rating', 'picks', 'views', 'chances', 'sort'];
-// How results are returned. Not stored in saved searches, since they don't change which media match
+const SEARCH_PARAMS = ['name', 'extension', 'isVideo', 'hash', 'tags', 'fileSource', 'domain', 'count', 'reaction', 'rating',
+    'picks', 'views', 'chances', 'sort'];
+// What to attach to each result. Not stored in saved searches, since they don't change which media match
 const INCLUDE_PARAMS = ['include', 'apps'];
+// How results are returned: what to attach, and which page (specs/19-hydrus-mirror). Never stored in a saved search
+const RESULT_PARAMS = [...INCLUDE_PARAMS, 'offset'];
 const MAX_RATING = 5;
-const SORTS: MediaSort[] = ['id', 'rating', 'picks', 'views', 'chances', 'rank'];
+/* The most items one GET /media page holds, and how many it holds when `count` is left out (specs/19-hydrus-mirror). */
+const MAX_COUNT = 500;
+const DEFAULT_COUNT = 100;
+const SORTS: MediaSort[] = ['id', 'newest', 'rating', 'picks', 'views', 'chances', 'rank'];
+const FILE_SOURCES = ['local', 'hydrus'];
 const INCLUDES = ['user', 'rank'];
 /* App IDs the server keeps for itself. `order` would clash with PUT /user/apps/order. */
 const RESERVED_APP_IDS = ['core', 'user', 'order'];
@@ -127,10 +134,34 @@ const parseHash = (raw: string): string => {
 
 const parseCount = (raw: string): number => {
     const count = /^[1-9]\d*$/.test(raw) ? Number(raw) : NaN;
-    if (!Number.isSafeInteger(count)) {
-        throw createError(400, 'count must be a positive integer');
+    if (!Number.isSafeInteger(count) || count > MAX_COUNT) {
+        throw createError(400, `count must be a whole number from 1 to ${MAX_COUNT}`);
     }
     return count;
+}
+
+const parseOffset = (raw: string): number => {
+    const offset = /^\d+$/.test(raw) ? Number(raw) : NaN;
+    if (!Number.isSafeInteger(offset)) {
+        throw createError(400, 'offset must be a whole number');
+    }
+    return offset;
+}
+
+const parseFileSource = (raw: string): 'local' | 'hydrus' => {
+    if (!FILE_SOURCES.includes(raw)) {
+        throw createError(400, `fileSource must be one of: ${FILE_SOURCES.join(', ')}`);
+    }
+    return raw as 'local' | 'hydrus';
+}
+
+/* domain: a comma list of Hydrus service keys. Not checked against Hydrus: GET /media never calls it. */
+const parseDomains = (raw: string): string[] => {
+    const keys = splitList(raw, 'domain');
+    if (keys.some(key => key.length > 256)) {
+        throw createError(400, 'domain: a service key is at most 256 characters');
+    }
+    return unique(keys);
 }
 
 /* Splits a comma list. Throws a 400 for an empty item, so `a,,b`, `a,` and `,a` are all mistakes rather than quietly ignored. */
@@ -271,10 +302,10 @@ const parseIdList = (raw: unknown, max: number): number[] => {
 const parseMediaSearch = (
     query: Record<string, unknown>,
     { allowIncludes }: { allowIncludes: boolean }
-): { search: MediaSearch, includes: MediaIncludes } => {
-    const allowed = allowIncludes ? [...SEARCH_PARAMS, ...INCLUDE_PARAMS] : SEARCH_PARAMS;
+): { search: MediaSearch, includes: MediaIncludes, offset: number } => {
+    const allowed = allowIncludes ? [...SEARCH_PARAMS, ...RESULT_PARAMS] : SEARCH_PARAMS;
     for (const key of Object.keys(query)) {
-        if (!allowIncludes && INCLUDE_PARAMS.includes(key)) {
+        if (!allowIncludes && RESULT_PARAMS.includes(key)) {
             throw createError(400, `${key} isn't allowed here: it changes how results are returned, not which media match`);
         }
         if (!allowed.includes(key)) {
@@ -304,6 +335,12 @@ const parseMediaSearch = (
             search.tags = tags;
         }
     }
+    if (query.fileSource !== undefined) {
+        search.fileSource = parseFileSource(query.fileSource as string);
+    }
+    if (query.domain !== undefined) {
+        search.domains = parseDomains(query.domain as string);
+    }
     if (query.count !== undefined) {
         search.count = parseCount(query.count as string);
     }
@@ -332,7 +369,8 @@ const parseMediaSearch = (
     if (query.apps !== undefined) {
         includes.apps = parseApps(query.apps as string);
     }
-    return { search, includes };
+    const offset = query.offset === undefined ? 0 : parseOffset(query.offset as string);
+    return { search, includes, offset };
 }
 
 const serializeRange = (item: RangeItem): string => {
@@ -370,6 +408,12 @@ const serializeMediaSearch = (search: MediaSearch): SavedQuery => {
             return terms.length === 1 ? terms[0] : terms;
         });
     }
+    if (search.fileSource !== undefined) {
+        query.fileSource = search.fileSource;
+    }
+    if (search.domains !== undefined) {
+        query.domain = search.domains.join(',');
+    }
     if (search.count !== undefined) {
         query.count = String(search.count);
     }
@@ -399,13 +443,28 @@ const savedQueryToRaw = (query: SavedQuery): Record<string, string> => {
     return raw;
 }
 
+/*
+ * A stored saved query as the parameters to run it with. A count saved before the cap existed (specs/19-hydrus-mirror)
+ * runs as the cap, rather than failing every run; saving a new one over the cap is still a 400.
+ */
+const storedQueryToRaw = (query: SavedQuery): Record<string, string> => {
+    const raw = savedQueryToRaw(query);
+    if (/^\d+$/.test(raw.count ?? '') && Number(raw.count) > MAX_COUNT) {
+        raw.count = String(MAX_COUNT);
+    }
+    return raw;
+}
+
 export {
     INCLUDE_PARAMS,
+    MAX_COUNT,
+    DEFAULT_COUNT,
     parseJsonStringArray,
     parseTagQuery,
     parseMediaSearch,
     serializeMediaSearch,
     savedQueryToRaw,
+    storedQueryToRaw,
     parseAppID,
     parseIdList,
     parseHash,

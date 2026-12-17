@@ -38,6 +38,7 @@ type FakeFile = {
     height: number | null;
     bytes: Buffer;
     importOrder: number;
+    importedAt: number; // seconds, the time_imported every current domain reports
     deleteReason?: string;
     tags: Map<string, Set<string>>; // storage tags by service
     parents: Map<string, string[]>; // extra display-only tags by service, standing in for parents
@@ -50,12 +51,16 @@ type FileSpec = {
     width?: number | null;
     height?: number | null;
     bytes?: Buffer; // the file's contents; a few bytes made from the hash by default (they don't hash to it)
+    importedAt?: number; // seconds; by default a little later for each file added, so import order follows addFile order
     tags?: Record<string, string[]>;
     parents?: Record<string, string[]>;
     ratings?: Record<string, number | boolean | null>;
 };
 
 type Call = { method: string, args: unknown[] };
+
+/* The fake's default import times count up from here, in seconds. */
+const FAKE_IMPORT_EPOCH: number = 1_700_000_000;
 
 /* Hydrus lowercases and trims tags when it stores them; the fake does the same, so tests can see the record follow it. */
 const clean = (tag: string): string => tag.trim().toLowerCase();
@@ -82,14 +87,16 @@ class FakeHydrus {
 
     private imports = 0;
 
-    addFile(hash: string, { domains = [KEYS.myFiles], tags = {}, parents = {}, ratings = {}, mime = 'image/png', width = 640, height = 480, bytes }: FileSpec = {}): void {
+    addFile(hash: string, { domains = [KEYS.myFiles], tags = {}, parents = {}, ratings = {}, mime = 'image/png', width = 640, height = 480, bytes, importedAt }: FileSpec = {}): void {
+        const importOrder = ++this.imports;
         this.files.set(hash, {
             domains: new Set(domains),
             mime,
             width,
             height,
             bytes: bytes ?? Buffer.from(`fake file ${hash}`),
-            importOrder: ++this.imports,
+            importOrder,
+            importedAt: importedAt ?? FAKE_IMPORT_EPOCH + importOrder,
             tags: new Map(Object.entries(tags).map(([key, list]) => [key, new Set(list.map(clean))])),
             parents: new Map(Object.entries(parents)),
             ratings: { [KEYS.score]: null, [KEYS.favorites]: null, [KEYS.came]: 0, ...ratings },
@@ -159,13 +166,14 @@ class FakeHydrus {
     private metadataFor(hash: string): HydrusFileMetadata {
         const file = this.files.get(hash);
         if (!file) {
-            return { hash, known: false, currentFileServices: [], storageTags: new Map(), displayTags: new Map(), ratings: {},
+            return { hash, known: false, currentFileServices: [], importTimes: {}, storageTags: new Map(), displayTags: new Map(), ratings: {},
                 mime: null, size: null, width: null, height: null };
         }
         const tagServices = this.services.filter(service => service.type === 5).map(service => service.key);
         const storageTags = new Map(tagServices.map(key => [key, [...(file.tags.get(key) ?? [])].sort()]));
         const displayTags = new Map(tagServices.map(key => [key, [...new Set([...(storageTags.get(key) ?? []), ...(file.parents.get(key) ?? [])])].sort()]));
-        return { hash, known: true, currentFileServices: [...file.domains], storageTags, displayTags, ratings: { ...file.ratings },
+        const importTimes = Object.fromEntries([...file.domains].map(key => [key, file.importedAt]));
+        return { hash, known: true, currentFileServices: [...file.domains], importTimes, storageTags, displayTags, ratings: { ...file.ratings },
             mime: file.mime, size: file.bytes.length, width: file.width, height: file.height };
     }
 
@@ -235,7 +243,7 @@ class FakeHydrus {
                     : file.domains.has(fileServiceKey);
                 const found = [...this.files.entries()]
                     .filter(([, file]) => inDomain(file) && tags.every(term => this.matches(file, term)))
-                    .sort(([, a], [, b]) => b.importOrder - a.importOrder)
+                    .sort(([, a], [, b]) => b.importedAt - a.importedAt || b.importOrder - a.importOrder)
                     .map(([hash]) => hash);
                 if (sort === 'random') {
                     found.reverse(); // a different order, and still predictable in tests
@@ -311,4 +319,4 @@ class FakeHydrus {
     }
 }
 
-export { FakeHydrus, KEYS as HYDRUS_KEYS, DEFAULT_SERVICES as HYDRUS_DEFAULT_SERVICES };
+export { FakeHydrus, KEYS as HYDRUS_KEYS, DEFAULT_SERVICES as HYDRUS_DEFAULT_SERVICES, FAKE_IMPORT_EPOCH };

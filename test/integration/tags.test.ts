@@ -17,7 +17,7 @@ const createTaggedApp = async () => {
 
 const entryNamed = async (app, name: string) => {
     const res = await request(app).get('/media').expect(200);
-    const entry = res.body.find(entry => entry.name === name);
+    const entry = res.body.items.find(entry => entry.name === name);
     assert.ok(entry, `${name} is in GET /media`);
     return entry;
 };
@@ -29,7 +29,7 @@ describe('tags on GET /media', () => {
 
     it('returns each entry\'s tags as a sorted array', async () => {
         const res = await request(app).get('/media').expect(200);
-        for (const entry of res.body) {
+        for (const entry of res.body.items) {
             assert.deepEqual(entry.tags, sorted(FIXTURE_TAGS[entry.name]), entry.name);
         }
     });
@@ -44,7 +44,7 @@ describe('tags on GET /media', () => {
         const { app: untagged, db: untaggedDb } = await createTestApp();
         try {
             const res = await request(untagged).get('/media').expect(200);
-            assert.ok(res.body.every(entry => Array.isArray(entry.tags) && entry.tags.length === 0));
+            assert.ok(res.body.items.every(entry => Array.isArray(entry.tags) && entry.tags.length === 0));
         } finally {
             await untaggedDb.close();
         }
@@ -229,6 +229,23 @@ describe('PUT /media/:id', () => {
         const { lastID } = await db.run(`INSERT INTO Media (type, isMounted, imageHash, sourceID) VALUES ('Local', 0, 'gone', NULL)`);
         const res = await put(lastID, tagsQuery(['kept'])).expect(200);
         assert.deepEqual([res.body.isMounted, res.body.tags], [false, ['kept']]);
+    });
+
+    it('marks the item\'s tags as edited only when they change, and bulk tag changes never do (specs/19-hydrus-mirror)', async () => {
+        const { lastID: id } = await db.run(`INSERT INTO Media (type, isMounted, imageHash, sourceID) VALUES ('Hydrus', 0, 'loaned', NULL)`);
+        const editedAt = async () => (await db.get('SELECT tagsEditedAt FROM Media WHERE id = ?', [id])).tagsEditedAt;
+        await put(id, tagsQuery([])).expect(200);
+        assert.equal(await editedAt(), null, 'no change, no mark');
+
+        await db.run(`INSERT INTO Media_Tags (mediaID, tagID) SELECT ?, id FROM Tags WHERE name IN ('elf', 'sfw')`, [id]);
+        await request(app).put('/tags/elf').send({ name: 'pointy' }).expect(200);
+        await request(app).put('/tags/pointy').send({ name: 'sfw' }).expect(200);
+        await request(app).delete('/tags/sfw').expect(204);
+        assert.equal(await editedAt(), null, 'renaming, merging and deleting tags isn\'t an edit to this item');
+
+        const before = Date.now();
+        await put(id, tagsQuery(['kept'])).expect(200);
+        assert.ok((await editedAt()) >= before);
     });
 
     for (const [label, query] of [

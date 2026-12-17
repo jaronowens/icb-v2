@@ -24,7 +24,7 @@ describe('database readiness', () => {
         ready.resolve();
         await ready.promise;
         await request(app).get('/status').expect(200, { database: 'ready', perceptualHashing: { state: 'idle', done: 0, total: 0 }, thumbnails: { state: 'idle', done: 0, total: 0 }, hydrusSync: { state: 'idle', done: 0, total: 0 } });
-        await request(app).get('/media').expect(200, []);
+        await request(app).get('/media').expect(200, { total: 0, items: [] });
     });
 
     it('answers 503 without Retry-After, and keeps running, if startup failed', async () => {

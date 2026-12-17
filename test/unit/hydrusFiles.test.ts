@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {
-    upsertHydrusFiles, refreshHydrusFiles, getHydrusFilesForMedia, getHydrusFileByHash,
+    upsertHydrusFiles, recordHydrusFiles, getHydrusFileDomains, getHydrusFilesForMedia, getHydrusFileByHash,
 } from '../../repository/hydrusFiles';
 import { getMediaByHashes, insertHydrusMedia, getMediaById } from '../../repository/media';
 import { getBlacklistedHashes, insertDeletedMedia } from '../../repository/deletedMedia';
@@ -16,28 +16,69 @@ describe('HydrusFiles repository', () => {
     beforeEach(async () => { db = await createTestDb(); });
     afterEach(async () => { await db.close(); });
 
-    it('upserts, reads back and refreshes rows', async () => {
+    it('upserts and reads back rows', async () => {
         const [a, b] = await insertTestMedia(db, 2);
         await upsertHydrusFiles(db, [
             { mediaID: a, extension: 'jpg', isVideo: false, width: 10, height: 20, size: 300, inHydrus: true, seenAt: 1 },
-            { mediaID: b, extension: 'mp4', isVideo: true, width: null, height: null, size: 900, inHydrus: true, seenAt: 1 },
+            { mediaID: b, extension: 'mp4', isVideo: true, width: null, height: null, size: 900, inHydrus: true, seenAt: 1, importedAt: 5 },
         ]);
         await upsertHydrusFiles(db, [{ mediaID: a, extension: 'png', isVideo: false, width: 11, height: 21, size: 301, inHydrus: true, seenAt: 2 }]);
-        let rows = await getHydrusFilesForMedia(db, [a, b, 999]);
+        const rows = await getHydrusFilesForMedia(db, [a, b, 999]);
         assert.equal(rows.size, 2);
-        assert.deepEqual(rows.get(a), { mediaID: a, extension: 'png', isVideo: false, width: 11, height: 21, size: 301, inHydrus: true, seenAt: 2 });
+        assert.deepEqual(rows.get(a), { mediaID: a, extension: 'png', isVideo: false, width: 11, height: 21, size: 301, inHydrus: true, seenAt: 2, importedAt: null });
         assert.equal(rows.get(b).isVideo, true);
+        assert.equal(rows.get(b).importedAt, 5);
+    });
 
-        const [c] = await insertTestMedia(db, 1);
-        await refreshHydrusFiles(db, [
-            { mediaID: a, facts: null, inHydrus: false, seenAt: 3 },
-            { mediaID: b, facts: { extension: 'webm', isVideo: true, width: 5, height: 6, size: 7 }, inHydrus: true, seenAt: 3 },
-            { mediaID: c, facts: { extension: 'jpg', isVideo: false, width: 1, height: 1, size: 1 }, inHydrus: true, seenAt: 3 },
-        ]);
-        rows = await getHydrusFilesForMedia(db, [a, b, c]);
-        assert.deepEqual(rows.get(a), { mediaID: a, extension: 'png', isVideo: false, width: 11, height: 21, size: 301, inHydrus: false, seenAt: 3 });
-        assert.deepEqual(rows.get(b), { mediaID: b, extension: 'webm', isVideo: true, width: 5, height: 6, size: 7, inHydrus: true, seenAt: 3 });
-        assert.equal(rows.has(c), false, 'refresh never makes a row');
+    describe('recordHydrusFiles (specs/19-hydrus-mirror)', () => {
+        const jpg = { extension: 'jpg', isVideo: false, width: 1, height: 2, size: 3 };
+        const sighting = (mediaID: number, over = {}) => ({ mediaID, facts: jpg, inHydrus: true, domains: ['d1'], importedAt: 7000, seenAt: 9, ...over });
+
+        it('makes a row for any file Hydrus has, local rows included, with its domains and import time', async () => {
+            const [local] = await insertTestMedia(db, 1);
+            await recordHydrusFiles(db, [sighting(local, { domains: ['d2', 'd1'] })]);
+            const row = (await getHydrusFilesForMedia(db, [local])).get(local);
+            assert.deepEqual(row, { mediaID: local, ...jpg, inHydrus: true, seenAt: 9, importedAt: 7000 });
+            assert.deepEqual((await getHydrusFileDomains(db, [local])).get(local), ['d1', 'd2']);
+        });
+
+        it('replaces the domains on the next read', async () => {
+            const [id] = await insertTestMedia(db, 1);
+            await recordHydrusFiles(db, [sighting(id, { domains: ['d1', 'd2'] })]);
+            await recordHydrusFiles(db, [sighting(id, { domains: ['d3'], seenAt: 10 })]);
+            assert.deepEqual((await getHydrusFileDomains(db, [id])).get(id), ['d3']);
+        });
+
+        it('a file that left Hydrus keeps its row and facts, as not in Hydrus, with no domains', async () => {
+            const [id] = await insertTestMedia(db, 1);
+            await recordHydrusFiles(db, [sighting(id)]);
+            await recordHydrusFiles(db, [sighting(id, { facts: null, inHydrus: false, domains: [], importedAt: null, seenAt: 11 })]);
+            const row = (await getHydrusFilesForMedia(db, [id])).get(id);
+            assert.equal(row.inHydrus, false);
+            assert.equal(row.extension, 'jpg');
+            assert.equal(row.seenAt, 11);
+            assert.equal(row.importedAt, 7000, 'the import time is kept');
+            assert.equal((await getHydrusFileDomains(db, [id])).has(id), false);
+        });
+
+        it('makes no row for a file Hydrus does not have, or cannot describe', async () => {
+            const [gone, odd] = await insertTestMedia(db, 2);
+            await recordHydrusFiles(db, [
+                sighting(gone, { facts: null, inHydrus: false, domains: [] }),
+                sighting(odd, { facts: null }),
+            ]);
+            assert.equal((await getHydrusFilesForMedia(db, [gone, odd])).size, 0);
+            assert.equal((await getHydrusFileDomains(db, [gone, odd])).size, 0, 'no domains without a HydrusFiles row');
+        });
+
+        it('updates the facts of a row Hydrus can still describe but no longer has in a local domain', async () => {
+            const [id] = await insertTestMedia(db, 1);
+            await recordHydrusFiles(db, [sighting(id)]);
+            await recordHydrusFiles(db, [sighting(id, { facts: { ...jpg, extension: 'png' }, inHydrus: false, domains: [] })]);
+            const row = (await getHydrusFilesForMedia(db, [id])).get(id);
+            assert.equal(row.extension, 'png');
+            assert.equal(row.inHydrus, false);
+        });
     });
 
     it('finds a row by hash, with whether the media is mounted', async () => {
@@ -64,10 +105,12 @@ describe('HydrusFiles repository', () => {
         assert.equal((await getBlacklistedHashes(db, [])).size, 0);
     });
 
-    it('purgeMediaRows removes the HydrusFiles row and leaves foreign keys clean', async () => {
+    it('purgeMediaRows removes the HydrusFiles and domain rows and leaves foreign keys clean', async () => {
         const [loaned, other] = await insertLoanedTestMedia(db, 2);
+        await db.run(`INSERT INTO HydrusFileDomains (mediaID, serviceKey) VALUES (?, 'd1'), (?, 'd1')`, [loaned.id, other.id]);
         await withTransaction(db, () => purgeMediaRows(db, [loaned.id]));
         assert.equal((await getHydrusFilesForMedia(db, [loaned.id, other.id])).size, 1);
+        assert.deepEqual([...(await getHydrusFileDomains(db, [loaned.id, other.id])).keys()], [other.id]);
         assert.equal(await getMediaById(db, loaned.id), undefined);
         assert.deepEqual(await db.all('PRAGMA foreign_key_check'), []);
     });

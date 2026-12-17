@@ -66,6 +66,15 @@ export interface MediaDetail extends MediaNode {
 }
 
 /* GET /media/unmounted. Unlike MediaDetail, it has no files or hydrus fields. */
+/*
+ * One page of a list (specs/19-hydrus-mirror): GET /media, GET /search/:id/media and GET /media/unmounted. `total` counts
+ * every match; `items` holds `count` of them (100 by default, at most 500) from `offset`.
+ */
+export interface MediaPage<T = MediaNode> {
+    total: number;
+    items: T[];
+}
+
 export interface UnmountedMediaNode extends MediaNode {
     isMounted: false;
 }

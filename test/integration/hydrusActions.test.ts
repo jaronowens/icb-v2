@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import request from 'supertest';
 import sharp from 'sharp';
-import { createTestApp, createMultiUserApp, bearer } from '../helpers';
+import { createTestApp, createMultiUserApp, bearer, syncHydrus } from '../helpers';
 import { FakeHydrus, HYDRUS_KEYS as K } from '../helpers/fakeHydrus';
 import { HydrusRequestError } from '../../service/hydrusClient';
 
@@ -24,9 +24,10 @@ describe('Hydrus file actions', () => {
             await db.close();
         });
 
-        /* Adds files to the fake and makes their rows through a search. Returns the node of each hash, in order. */
+        /* Adds files to the fake, makes their rows with a sync (specs/19-hydrus-mirror) and finds them with a search. Returns the node of each hash, in order. */
         const loan = async (...files: { hash: string, domains?: string[] }[]): Promise<any[]> => {
             files.forEach(({ hash, domains }) => fake.addFile(hash, { domains }));
+            await syncHydrus(app);
             const res = await request(app).get('/hydrus/files?count=500').expect(200);
             return files.map(({ hash }) => res.body.items.find(item => item.imageHash === hash));
         };
@@ -60,7 +61,7 @@ describe('Hydrus file actions', () => {
 
         it('reports files Hydrus doesn\'t have, and keeps HydrusFiles current', async () => {
             const [a, gone] = await loan({ hash: h(1), domains: [K.repository] }, { hash: h(2), domains: [K.repository] });
-            const [local] = (await request(app).get('/media').expect(200)).body;
+            const [local] = (await request(app).get('/media').expect(200)).body.items;
             fake.files.get(h(2)).domains = new Set([K.trash]); // trashed in Hydrus itself
             const res = await domains({ media: [a.id, gone.id, local.id, 999999], add: [K.myFiles] }).expect(200);
             assert.deepEqual(statuses(res), { [a.id]: 'done', [gone.id]: 'not in Hydrus', [local.id]: 'not in Hydrus', 999999: 'not in Hydrus' });
@@ -69,7 +70,7 @@ describe('Hydrus file actions', () => {
         });
 
         it('works on a local row Hydrus has too', async () => {
-            const [local] = (await request(app).get('/media').expect(200)).body;
+            const [local] = (await request(app).get('/media').expect(200)).body.items;
             await loan({ hash: local.imageHash, domains: [K.repository] });
             const res = await domains({ media: [local.id], add: [K.myFiles] }).expect(200);
             assert.deepEqual(statuses(res), { [local.id]: 'done' });
@@ -118,7 +119,7 @@ describe('Hydrus file actions', () => {
         });
 
         it('trash never touches a local row, and deletes only what Hydrus trashed', async () => {
-            const [local] = (await request(app).get('/media').expect(200)).body;
+            const [local] = (await request(app).get('/media').expect(200)).body.items;
             const [kept, trashed, gone] = await loan({ hash: local.imageHash }, { hash: h(1) }, { hash: h(2) }).then(async nodes => {
                 await loan({ hash: h(3) });
                 const all = (await request(app).get('/hydrus/files').expect(200)).body.items;
@@ -180,6 +181,7 @@ describe('Hydrus file actions', () => {
                 const as = (name: string) => ({ Authorization: bearer(tokens[name]) });
                 await request(app).put('/hydrus').set(as(linked)).send({ accessKey: KEY }).expect(201);
                 fake.addFile(h(1), { domains: [K.repository] });
+                await syncHydrus(app, as(linked));
                 const [node] = (await request(app).get('/hydrus/files').set(as(other)).expect(200)).body.items;
                 await request(app).post('/hydrus/files/buy').set(as(other)).send({ media: [node.id] }).expect(400, /importDirectory/);
                 await request(app).post('/hydrus/files/domains').set(as(other)).send({ media: [node.id], add: [K.myFiles] }).expect(403);

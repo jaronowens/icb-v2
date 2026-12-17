@@ -1,7 +1,8 @@
 /*
  * Runs a Hydrus sync (specs/16-hydrus-integration, "Sync"). Each batch of media is one transaction: read Mimi and the
  * record, plan with hydrusPlanner, send Hydrus its writes, re-read what Hydrus stored, apply Mimi's changes and write
- * the record. Every write in the app queues behind withTransaction, so an edit made during a sync waits for the batch
+ * the record. A full sync also mirrors the connection's file domains (specs/19-hydrus-mirror): it lists their files
+ * first, prunes rows that only mirrored Hydrus once their file has left, and ends by making rows for the new files. Every write in the app queues behind withTransaction, so an edit made during a sync waits for the batch
  * instead of being lost. A Hydrus error rolls the batch back and stops the sync; the record stays as it was, so the
  * next sync redoes the batch, and the rules do nothing where both sides already agree.
  */
@@ -9,8 +10,13 @@ import {
     HydrusConnection, HydrusRecord, Reaction, getHydrusRecords, writeHydrusRecord, getMediaForSync, getTagNamesByMedia,
 } from '../repository/hydrus';
 import { getUserMediaRows } from '../repository/userMedia';
-import { HydrusClient, HydrusFileMetadata, HydrusService, SERVICE_TYPES, TagActions, isInLocalDomain, fileFacts } from './hydrusClient';
-import { refreshHydrusFiles } from '../repository/hydrusFiles';
+import { HydrusClient, HydrusFileMetadata, HydrusService, SERVICE_TYPES, TagActions, isInLocalDomain, fileSighting, fileFacts } from './hydrusClient';
+import { recordHydrusFiles } from '../repository/hydrusFiles';
+import { getMediaByHashes, getPrunableMediaIDs, insertHydrusMedia } from '../repository/media';
+import { getExistingMediaIDs } from '../repository/collections';
+import { getBlacklistedHashes } from '../repository/deletedMedia';
+import { purgeMediaRows } from './mediaDeletionService';
+import { HYDRUS_FILETYPE_TERM } from '../util/fileTypes';
 import { planItem, mimiForm, ratingFromHydrus, reactionFromHydrus, reactionToHydrus, FieldInput, Plan } from './hydrusPlanner';
 import { setMediaTagsInTransaction } from './tagService';
 import { writeUserMediaInTransaction } from './userMediaService';
@@ -21,6 +27,9 @@ const BATCH_SIZE: number = 100;
 
 type SyncOptions = { dryRun: boolean, mediaIDs?: number[] };
 
+/* What a sync tells its caller about besides the report. `pruned` runs after each batch that pruned rows commits. */
+type SyncHooks = { pruned?: (hashes: string[]) => Promise<void> };
+
 /* What a sync reports (GET /hydrus/sync): wire types, in api-types/hydrus.ts. */
 type SyncTotals = HydrusSyncTotals;
 type SyncItem = HydrusSyncItem;
@@ -28,7 +37,7 @@ type SyncReport = HydrusSyncReport;
 
 const emptyTotals = (): SyncTotals => ({
     checked: 0, linked: 0, mimiTagsAdded: 0, mimiTagsRemoved: 0, hydrusTagsAdded: 0, hydrusTagsRemoved: 0,
-    mimiRatingsChanged: 0, hydrusRatingsChanged: 0, conflicts: 0, skippedItems: 0,
+    mimiRatingsChanged: 0, hydrusRatingsChanged: 0, conflicts: 0, skippedItems: 0, created: 0, pruned: 0,
 });
 
 const newReport = (dryRun: boolean): SyncReport => ({
@@ -40,6 +49,8 @@ type Context = {
     client: HydrusClient;
     connection: HydrusConnection;
     localFileDomains: Set<string>;
+    // the file domains this sync mirrors (specs/19-hydrus-mirror); empty when mirroring is off, which also turns pruning off
+    mirror: Set<string>;
     dryRun: boolean;
 };
 
@@ -57,14 +68,20 @@ const countDisplayOnly = (meta: HydrusFileMetadata, services: string[]): number 
 const recordableTags = (meta: HydrusFileMetadata, services: string[]): Map<string, string[]> =>
     new Map(services.map(key => [key, (meta.storageTags.get(key) ?? []).filter(tag => mimiForm(tag) !== null)]));
 
-type BatchResult = { totals: SyncTotals, items: SyncItem[], skippedTags: SyncReport['skippedTags'], displayOnly: number };
+type BatchResult = { totals: SyncTotals, items: SyncItem[], skippedTags: SyncReport['skippedTags'], displayOnly: number, prunedHashes: string[] };
+
+/* Whether a metadata read shows the file outside every mirrored domain: unknown to Hydrus, or in none of them. */
+const outsideMirror = (meta: HydrusFileMetadata | undefined, mirror: Set<string>): boolean =>
+    !meta?.known || !meta.currentFileServices.some(key => mirror.has(key));
 
 /*
  * One batch, given its metadata: plans every item and, unless it's a dry run, applies the plans on both sides. Runs inside
- * the caller's transaction (or none, for a dry run) and never opens its own. Also refreshes the HydrusFiles rows the
- * batch's media already have (specs/18-hydrus-loaned-media).
+ * the caller's transaction (or none, for a dry run) and never opens its own. Rows deleted since the batch was listed are
+ * left out. Also records every row's HydrusFiles row and domains (specs/18-hydrus-loaned-media, specs/19-hydrus-mirror),
+ * then prunes the rows that only mirrored Hydrus and whose file this read shows outside the mirror. Pruning comes last, so
+ * anything Mimi still owed Hydrus for a row has gone to Hydrus first.
  * With `pullOnly`, a plan that would write anything to Hydrus throws instead, which rolls the caller's transaction back.
- * Search uses it for rows it has just made, which have nothing in Mimi to send.
+ * It's for rows the mirror has just made, which have nothing in Mimi to send, and it never prunes.
  */
 const syncBatchInTransaction = async (
     ctx: Context, batch: { id: number, imageHash: string }[], metadata: Map<string, HydrusFileMetadata>,
@@ -79,6 +96,9 @@ const syncBatchInTransaction = async (
         const skippedTags: SyncReport['skippedTags'] = [];
         let displayOnly = 0;
 
+        // a row deleted (trashed in Mimi, say) after the sync listed it has nothing left to sync
+        const alive = await getExistingMediaIDs(db, batch.map(row => row.id));
+        batch = batch.filter(row => alive.has(row.id));
         const ids = batch.map(row => row.id);
         const records = await getHydrusRecords(db, ids);
         const mimiTags = await getTagNamesByMedia(db, ids);
@@ -194,10 +214,7 @@ const syncBatchInTransaction = async (
 
         if (!ctx.dryRun) {
             const seenAt = Date.now();
-            await refreshHydrusFiles(db, batch.map(row => {
-                const meta = metadata.get(row.imageHash);
-                return { mediaID: row.id, facts: fileFacts(meta), inHydrus: isLinked(meta, ctx.localFileDomains), seenAt };
-            }));
+            await recordHydrusFiles(db, batch.map(row => fileSighting(row.id, metadata.get(row.imageHash), ctx.localFileDomains, seenAt)));
 
             // Hydrus first: if it fails, the transaction rolls back and nothing in Mimi or the record changes
             const ratingGroups = new Map<string, { service: string, value: number | boolean | null, hashes: string[] }>();
@@ -261,22 +278,100 @@ const syncBatchInTransaction = async (
                 await writeHydrusRecord(db, next);
             }
         }
-        return { totals, items, skippedTags, displayOnly };
+
+        // pruning (specs/19-hydrus-mirror): checked inside the transaction, so data given to a row while the batch
+        // waited for the lock keeps it. A dry run only counts
+        const prunedHashes: string[] = [];
+        if (!pullOnly && ctx.mirror.size > 0) {
+            const outside = batch.filter(row => outsideMirror(metadata.get(row.imageHash), ctx.mirror));
+            const prunable = await getPrunableMediaIDs(db, outside.map(row => row.id));
+            totals.pruned += prunable.size;
+            if (!ctx.dryRun && prunable.size > 0) {
+                await purgeMediaRows(db, [...prunable]);
+                prunedHashes.push(...outside.filter(row => prunable.has(row.id)).map(row => row.imageHash));
+            }
+        }
+        return { totals, items, skippedTags, displayOnly, prunedHashes };
     };
     return work();
 }
 
-/* One batch: reads its metadata, then syncs it in one transaction (none for a dry run). Adds to `report` only once the batch is done. */
-const runBatch = async (ctx: Context, batch: { id: number, imageHash: string }[], report: SyncReport): Promise<void> => {
-    const metadata = new Map((await ctx.client.getMetadata(batch.map(row => row.imageHash))).map(meta => [meta.hash, meta]));
-    const work = () => syncBatchInTransaction(ctx, batch, metadata);
-    const result = ctx.dryRun ? await work() : await withTransaction(ctx.db, work);
+/* Adds a batch's result to the report. */
+const addToReport = (report: SyncReport, result: BatchResult): void => {
     for (const [key, value] of Object.entries(result.totals)) {
         report.totals[key] += value;
     }
     report.items.push(...result.items);
     report.skippedTags.push(...result.skippedTags);
     report.displayOnlyTags += result.displayOnly;
+}
+
+/* Reads the metadata of `hashes`, by hash. */
+const readMetadata = async (client: HydrusClient, hashes: string[]): Promise<Map<string, HydrusFileMetadata>> =>
+    new Map((await client.getMetadata(hashes)).map(meta => [meta.hash, meta]));
+
+/*
+ * One batch: reads its metadata, then syncs it in one transaction (none for a dry run). Adds to `report` only once the
+ * batch is done, and tells `hooks.pruned` which hashes it pruned once they're committed.
+ */
+const runBatch = async (ctx: Context, batch: { id: number, imageHash: string }[], report: SyncReport, hooks: SyncHooks): Promise<void> => {
+    const metadata = await readMetadata(ctx.client, batch.map(row => row.imageHash));
+    const work = () => syncBatchInTransaction(ctx, batch, metadata);
+    const result = ctx.dryRun ? await work() : await withTransaction(ctx.db, work);
+    addToReport(report, result);
+    if (result.prunedHashes.length > 0) {
+        await hooks.pruned?.(result.prunedHashes);
+    }
+}
+
+/*
+ * Step 1 of a full sync (specs/19-hydrus-mirror): the supported files in the mirrored domains that have no Media row and
+ * aren't blacklisted, oldest import first, so the rows made for them get ids in import order. Each domain is one search;
+ * the order comes from one more search on Hydrus's combined local file domains.
+ */
+const listNewMirrorHashes = async (ctx: Context, services: HydrusService[]): Promise<string[]> => {
+    const tags = ['system:everything', HYDRUS_FILETYPE_TERM];
+    const inMirror = new Set<string>();
+    for (const key of ctx.mirror) {
+        (await ctx.client.searchFiles({ tags, fileServiceKey: key, sort: 'imported' })).forEach(hash => inMirror.add(hash.toLowerCase()));
+    }
+    const combined = services.find(service => service.type === SERVICE_TYPES.combinedLocalFileDomains);
+    // newest first from Hydrus, so reversed
+    const ordered = combined
+        ? (await ctx.client.searchFiles({ tags, fileServiceKey: combined.key, sort: 'imported' })).map(hash => hash.toLowerCase()).reverse()
+        : [...inMirror].reverse();
+    const hashes = [...new Set([...ordered.filter(hash => inMirror.has(hash)), ...inMirror])];
+    const blacklisted = await getBlacklistedHashes(ctx.db, hashes);
+    const existing = await getMediaByHashes(ctx.db, hashes);
+    return hashes.filter(hash => !blacklisted.has(hash) && !existing.has(hash));
+}
+
+/*
+ * Step 3 of a full sync: makes a loaned Media row for each of `hashes` and gives it its first sync, in one transaction
+ * per batch, so no row is ever committed without the tags Hydrus has for it. The metadata is read first, outside it.
+ * Inside it, a hash that has been blacklisted, or has gained a row since step 1, is skipped, and so is a file Hydrus no
+ * longer has or can't describe. Only rows actually made count as `created`.
+ */
+const createMirroredRows = async (ctx: Context, hashes: string[]): Promise<BatchResult> => {
+    const { db, client } = ctx;
+    const metadata = await readMetadata(client, hashes);
+    return withTransaction(db, async () => {
+        const blacklisted = await getBlacklistedHashes(db, hashes);
+        const existing = await getMediaByHashes(db, hashes);
+        const created: { id: number, imageHash: string }[] = [];
+        for (const hash of hashes) {
+            const meta = metadata.get(hash);
+            if (blacklisted.has(hash) || existing.has(hash) || !fileFacts(meta) || !isInLocalDomain(meta, ctx.localFileDomains)) {
+                continue;
+            }
+            created.push({ id: await insertHydrusMedia(db, hash), imageHash: hash });
+        }
+        const seenAt = Date.now();
+        await recordHydrusFiles(db, created.map(row => fileSighting(row.id, metadata.get(row.imageHash), ctx.localFileDomains, seenAt)));
+        const result = await syncNewRowsInTransaction(db, client, ctx.connection, ctx.localFileDomains, created, metadata);
+        result.totals.created = created.length;
+        return result;
+    });
 }
 
 /*
@@ -295,40 +390,64 @@ const checkServices = (connection: HydrusConnection, services: HydrusService[]):
             throw new Error(`Rating service ${key} no longer exists in Hydrus: update the connection`);
         }
     }
+    // a mirrored domain that's gone would make its files look like they'd left, and prune them (specs/19-hydrus-mirror)
+    for (const key of connection.mirrorDomains ?? []) {
+        if (byKey.get(key)?.type !== SERVICE_TYPES.localFileDomain) {
+            throw new Error(`Mirrored file domain ${key} is no longer a local file domain in Hydrus: update the connection`);
+        }
+    }
     return new Set(services.filter(service => service.type === SERVICE_TYPES.localFileDomain).map(service => service.key));
 }
 
+/* The local file domains the sync mirrors: the connection's list, or every one for null (specs/19-hydrus-mirror). */
+const mirroredDomains = (connection: HydrusConnection, localFileDomains: Set<string>): Set<string> =>
+    connection.mirrorDomains == null ? new Set(localFileDomains) : new Set(connection.mirrorDomains);
+
 /**
- * Syncs every Media row, or the rows in `mediaIDs`, filling in `report` as batches finish. Throws on the first Hydrus
- * error, leaving the batches before it done.
+ * Syncs every Media row, or the rows in `mediaIDs`, filling in `report` as batches finish. A full sync (no `mediaIDs`)
+ * also mirrors the connection's file domains (specs/19-hydrus-mirror): it lists their new files first, syncs the rows
+ * Mimi has (pruning as it goes), then makes rows for the new files. A dry run only counts those. Throws on the first
+ * Hydrus error, leaving the batches before it done.
  */
 const runSync = async (
     db, client: HydrusClient, connection: HydrusConnection, { dryRun, mediaIDs }: SyncOptions, report: SyncReport,
-    onProgress: (done: number, total: number) => void = () => {},
+    onProgress: (done: number, total: number) => void = () => {}, hooks: SyncHooks = {},
 ): Promise<void> => {
-    const localFileDomains = checkServices(connection, await client.getServices());
-    const ctx: Context = { db, client, connection, localFileDomains, dryRun };
+    const services = await client.getServices();
+    const localFileDomains = checkServices(connection, services);
+    const ctx: Context = { db, client, connection, localFileDomains, mirror: mirroredDomains(connection, localFileDomains), dryRun };
 
+    const newHashes = mediaIDs === undefined && ctx.mirror.size > 0 ? await listNewMirrorHashes(ctx, services) : [];
     const media = await getMediaForSync(db, mediaIDs);
-    onProgress(0, media.length);
+    const total = media.length + newHashes.length;
+    onProgress(0, total);
     for (let i = 0; i < media.length; i += BATCH_SIZE) {
         const batch = media.slice(i, i + BATCH_SIZE);
-        await runBatch(ctx, batch, report);
-        onProgress(Math.min(i + BATCH_SIZE, media.length), media.length);
+        await runBatch(ctx, batch, report, hooks);
+        onProgress(Math.min(i + BATCH_SIZE, media.length), total);
+    }
+    if (dryRun) {
+        report.totals.created += newHashes.length;
+        onProgress(total, total);
+        return;
+    }
+    for (let i = 0; i < newHashes.length; i += BATCH_SIZE) {
+        addToReport(report, await createMirroredRows(ctx, newHashes.slice(i, i + BATCH_SIZE)));
+        onProgress(media.length + Math.min(i + BATCH_SIZE, newHashes.length), total);
     }
 }
 
 /**
- * A first sync of Media rows a Hydrus search has just made (specs/18-hydrus-loaned-media, "Search"), inside the caller's
- * transaction, with metadata the caller already read. Pull-only: it throws rather than write to Hydrus. Returns what a
+ * A first sync of Media rows the mirror has just made (createMirroredRows), inside the caller's transaction, with
+ * metadata the caller already read. Pull-only: it throws rather than write to Hydrus, and it never prunes. Returns what a
  * sync report would have recorded for them.
  */
 const syncNewRowsInTransaction = async (
     db, client: HydrusClient, connection: HydrusConnection, localFileDomains: Set<string>,
     rows: { id: number, imageHash: string }[], metadata: Map<string, HydrusFileMetadata>,
 ): Promise<BatchResult> => {
-    const ctx: Context = { db, client, connection, localFileDomains, dryRun: false };
+    const ctx: Context = { db, client, connection, localFileDomains, mirror: new Set(), dryRun: false };
     return syncBatchInTransaction(ctx, rows, metadata, { pullOnly: true });
 }
 
-export { syncNewRowsInTransaction, checkServices, runSync, newReport, SyncReport, SyncOptions, SyncTotals, SyncItem, BATCH_SIZE };
+export { syncNewRowsInTransaction, checkServices, mirroredDomains, runSync, newReport, SyncReport, SyncOptions, SyncHooks, SyncTotals, SyncItem, BATCH_SIZE };

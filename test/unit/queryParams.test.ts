@@ -193,9 +193,9 @@ describe('parseMediaSearch', () => {
         it('accepts positive integers', () => {
             assert.deepEqual(parseFilters({ count: '1' }), { count: 1 });
             assert.deepEqual(parseFilters({ count: '250' }), { count: 250 });
-            assert.deepEqual(parseFilters({ count: String(Number.MAX_SAFE_INTEGER) }), { count: Number.MAX_SAFE_INTEGER });
+            assert.deepEqual(parseFilters({ count: '500' }), { count: 500 });
         });
-        for (const bad of ['0', '-1', '1.5', '1e3', 'abc', '01', '+1', ' 1', String(Number.MAX_SAFE_INTEGER) + '0', '9007199254740992']) {
+        for (const bad of ['0', '-1', '1.5', '1e3', 'abc', '01', '+1', ' 1', '501', String(Number.MAX_SAFE_INTEGER) + '0', '9007199254740992']) {
             it(`400s on ${JSON.stringify(bad)}`, () => {
                 assert.throws(() => parseFilters({ count: bad }), (err: any) => {
                     assert.equal(err.status, 400);

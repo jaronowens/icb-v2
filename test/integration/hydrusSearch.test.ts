@@ -11,14 +11,17 @@ const KEY = 'ab'.repeat(32);
 const h = (n: number): string => n.toString(16).padStart(64, '0');
 const q = (tags: string[]) => encodeURIComponent(JSON.stringify(tags));
 
-/* GET /hydrus/files (specs/18-hydrus-loaned-media, "Search"). */
+/*
+ * GET /hydrus/files (specs/18-hydrus-loaned-media, "Search"), read-only since specs/19-hydrus-mirror: it answers with
+ * the rows the sync's mirror made, and makes none itself.
+ */
 describe('GET /hydrus/files', () => {
     let app, db, fake: FakeHydrus;
 
     beforeEach(async () => {
         fake = new FakeHydrus();
         ({ app, db } = await createTestApp({ hydrus: fake }));
-        await request(app).put('/hydrus').send({ accessKey: KEY }).expect(201);
+        await request(app).put('/hydrus').send({ accessKey: KEY, mirrorDomains: [K.myFiles] }).expect(201);
     });
     afterEach(async () => {
         await app.locals.hydrusSync.whenIdle();
@@ -27,34 +30,30 @@ describe('GET /hydrus/files', () => {
 
     const search = (query = '') => request(app).get(`/hydrus/files${query ? `?${query}` : ''}`);
     const mediaCount = async () => (await db.get('SELECT COUNT(*) AS n FROM Media')).n;
-    const hydrusWrites = () => fake.callsTo('addTags').length + fake.callsTo('setRating').length;
+    const sync = async () => {
+        await request(app).post('/hydrus/sync').send({}).expect(202);
+        await app.locals.hydrusSync.whenIdle();
+    };
+    const firstLocal = () => db.get('SELECT id, imageHash FROM Media WHERE isMounted = 1 ORDER BY id LIMIT 1');
 
-    it('makes one loaned row per new hash, with its Hydrus tags and rating, and writes nothing to Hydrus', async () => {
-        fake.addFile(h(1), { tags: { [K.myTags]: ['cat'], [K.downloaderTags]: ['creator:someone'] }, ratings: { [K.score]: 4, [K.favorites]: true } });
+    it('answers with the mirrored rows in Hydrus\'s order, and makes no rows and runs no sync', async () => {
+        fake.addFile(h(1), { tags: { [K.myTags]: ['cat'] } });
         fake.addFile(h(2), { mime: 'video/mp4', width: null, height: null });
+        await sync();
+        fake.addFile(h(3), { tags: { [K.myTags]: ['new'] } });
         const before = await mediaCount();
+        const metadataReads = fake.callsTo('getMetadata').length;
 
         const res = await search().expect(200);
-        assert.equal(res.body.total, 2);
-        assert.equal(res.body.unsupported, 0);
-        assert.equal(res.body.deleted, 0);
+        assert.equal(res.body.total, 3);
+        assert.equal(res.body.missing, 1, 'the file added since the sync has no row');
         assert.deepEqual(res.body.items.map(node => node.imageHash), [h(2), h(1)], 'newest import first');
         assert.ok(res.body.items.every(node => node.fileSource === 'hydrus'));
-        assert.deepEqual(res.body.items[1].tags, ['cat', 'creator:someone']);
+        assert.deepEqual(res.body.items[1].tags, ['cat']);
         assert.equal(res.body.items[0].isVideo, true);
-        assert.equal(await mediaCount(), before + 2);
-
-        const row = await db.get('SELECT type, isMounted, sourceID FROM Media WHERE imageHash = ?', [h(1)]);
-        assert.deepEqual({ ...row }, { type: 'Hydrus', isMounted: 0, sourceID: null });
-        const user = (await request(app).get(`/media/${res.body.items[1].id}?include=user`).expect(200)).body.user;
-        assert.equal(user.rating, 4);
-        assert.equal(user.reaction, 'like');
-        assert.equal(hydrusWrites(), 0);
-
-        // a second search reuses the rows
-        const again = await search().expect(200);
-        assert.deepEqual(again.body.items.map(node => node.id), res.body.items.map(node => node.id));
-        assert.equal(await mediaCount(), before + 2);
+        assert.equal(await mediaCount(), before);
+        assert.equal(fake.callsTo('getMetadata').length, metadataReads, 'no metadata read, so no sync');
+        assert.deepEqual(Object.keys(res.body).sort(), ['items', 'missing', 'total']);
     });
 
     it('sends system:everything for no terms and always the filetype term', async () => {
@@ -68,66 +67,34 @@ describe('GET /hydrus/files', () => {
         assert.equal(calls[1].sort, 'random');
     });
 
-    it('reuses existing rows, local ones included, gives them a HydrusFiles row, and doesn\'t sync them', async () => {
-        const [local] = (await request(app).get('/media').expect(200)).body;
+    it('returns local rows Hydrus has as they are', async () => {
+        const local = await firstLocal();
         await insertTagLink(db, local.id, 'mimi tag');
         fake.addFile(local.imageHash, { tags: { [K.myTags]: ['hydrus tag'] } });
-        const before = await mediaCount();
-
         const res = await search().expect(200);
-        assert.equal(res.body.items.length, 1);
-        assert.equal(res.body.items[0].id, local.id);
-        assert.equal(res.body.items[0].fileSource, 'local');
+        assert.deepEqual(res.body.items.map(node => [node.id, node.fileSource]), [[local.id, 'local']]);
         assert.deepEqual(res.body.items[0].tags, ['mimi tag'], 'not synced');
-        assert.equal(await mediaCount(), before);
-        assert.equal((await db.get('SELECT inHydrus FROM HydrusFiles WHERE mediaID = ?', [local.id])).inHydrus, 1);
-        assert.equal(hydrusWrites(), 0);
+        assert.equal(res.body.missing, 0);
     });
 
-    it('makes no row for a blacklisted hash and counts it as deleted', async () => {
+    it('counts files outside the mirror and blacklisted ones as missing', async () => {
         fake.addFile(h(1));
-        fake.addFile(h(2));
-        await insertDeletedMedia(db, [{ imageHash: h(1), deletedAt: 1, name: null, extension: null, tags: '[]' }]);
+        fake.addFile(h(2), { domains: [K.repository] });
+        fake.addFile(h(3));
+        await insertDeletedMedia(db, [{ imageHash: h(3), deletedAt: 1, name: null, extension: null, tags: '[]' }]);
+        await sync();
         const res = await search().expect(200);
-        assert.equal(res.body.total, 2);
-        assert.equal(res.body.deleted, 1);
-        assert.deepEqual(res.body.items.map(node => node.imageHash), [h(2)]);
-        assert.equal(await db.get('SELECT id FROM Media WHERE imageHash = ?', [h(1)]), undefined);
-    });
-
-    it('makes no row for a hash blacklisted while it read metadata', async () => {
-        fake.addFile(h(1));
-        const release = fake.blockNext('getMetadata');
-        const pending = search();
-        const done = pending.then(res => res);
-        while (fake.callsTo('getMetadata').length === 0) {
-            await new Promise(resolve => setTimeout(resolve, 5));
-        }
-        await insertDeletedMedia(db, [{ imageHash: h(1), deletedAt: 1, name: null, extension: null, tags: '[]' }]);
-        release();
-        const res = await done;
-        assert.equal(res.status, 200);
-        assert.equal(res.body.deleted, 1);
-        assert.deepEqual(res.body.items, []);
-        assert.equal(await db.get('SELECT id FROM Media WHERE imageHash = ?', [h(1)]), undefined);
-    });
-
-    it('counts a type the filter let through as unsupported', async () => {
-        fake.addFile(h(1), { mime: 'image/apng' });
-        // the fake's filter only knows supported mimes, so it would drop apng: let it through, as a Hydrus bug might
-        const client = fake.client();
-        const original = client.searchFiles;
-        app.locals.hydrusClientFactory = () => ({ ...client, searchFiles: async options => [h(1), ...(await original(options))] });
-        const res = await search().expect(200);
-        assert.equal(res.body.unsupported, 1);
-        assert.deepEqual(res.body.items, []);
-        assert.equal(await db.get('SELECT id FROM Media WHERE imageHash = ?', [h(1)]), undefined);
+        assert.equal(res.body.total, 3);
+        assert.equal(res.body.missing, 2);
+        assert.deepEqual(res.body.items.map(node => node.imageHash), [h(1)]);
     });
 
     it('searches one domain, and refuses anything that isn\'t a local file domain', async () => {
+        await request(app).put('/hydrus').send({ mirrorDomains: null }).expect(200);
         fake.addFile(h(1), { domains: [K.repository] });
         fake.addFile(h(2), { domains: [K.myFiles] });
         fake.addFile(h(3), { domains: [K.trash] });
+        await sync();
         const res = await search(`domain=${K.repository}`).expect(200);
         assert.deepEqual(res.body.items.map(node => node.imageHash), [h(1)]);
         assert.deepEqual((await search().expect(200)).body.items.map(node => node.imageHash).sort(), [h(1), h(2)], 'all leaves out the trash');
@@ -136,24 +103,32 @@ describe('GET /hydrus/files', () => {
         await search('domain=nope').expect(400);
     });
 
-    it('keeps only the first count files, and checks its parameters', async () => {
+    it('pages with count and offset, and checks its parameters', async () => {
         for (let i = 1; i <= 5; i++) {
             fake.addFile(h(i));
         }
-        const res = await search('count=2').expect(200);
+        await sync();
+        let res = await search('count=2').expect(200);
         assert.equal(res.body.total, 5);
         assert.deepEqual(res.body.items.map(node => node.imageHash), [h(5), h(4)]);
-        assert.equal((fake.callsTo('getMetadata')[0].args[0] as string[]).length, 2, 'only the kept files are read');
+        res = await search('count=2&offset=2').expect(200);
+        assert.deepEqual(res.body.items.map(node => node.imageHash), [h(3), h(2)]);
+        res = await search('offset=4').expect(200);
+        assert.deepEqual(res.body.items.map(node => node.imageHash), [h(1)]);
+        res = await search('offset=10').expect(200);
+        assert.deepEqual([res.body.total, res.body.missing, res.body.items], [5, 0, []]);
 
-        for (const bad of ['count=0', 'count=501', 'count=1.5', 'count=abc', 'sort=name', 'offset=10', 'tags=nope',
-            `tags=${q([''])}`, 'include=bogus', 'apps=', 'count=1&count=2']) {
+        const searches = fake.callsTo('searchFiles').length;
+        for (const bad of ['count=0', 'count=501', 'count=1.5', 'count=abc', 'sort=name', 'offset=-1', 'offset=1.5', 'offset=x',
+            'tags=nope', `tags=${q([''])}`, 'include=bogus', 'apps=', 'count=1&count=2', 'fileSource=local']) {
             await search(bad).expect(400);
         }
-        assert.equal(fake.callsTo('searchFiles').length, 1, 'a bad query never reaches Hydrus');
+        assert.equal(fake.callsTo('searchFiles').length, searches, 'a bad query never reaches Hydrus');
     });
 
-    it('adds user data and rank scores that reflect the new tags', async () => {
+    it('adds user data, rank scores and app data', async () => {
         fake.addFile(h(1), { tags: { [K.myTags]: ['cat'] } });
+        await sync();
         const res = await search('include=user,rank&apps=discover').expect(200);
         const [node] = res.body.items;
         assert.deepEqual(node.user, { rating: null, reaction: null, views: 0, chances: 0, picks: 0 });
@@ -161,34 +136,18 @@ describe('GET /hydrus/files', () => {
         assert.deepEqual(node.apps, { discover: {} });
     });
 
-    it('makes one row per hash when two searches run at once', async () => {
-        for (let i = 1; i <= 3; i++) {
-            fake.addFile(h(i), { tags: { [K.myTags]: [`tag${i}`] } });
-        }
-        const before = await mediaCount();
-        const [a, b] = await Promise.all([search(), search()]);
-        assert.equal(a.status, 200);
-        assert.equal(b.status, 200);
-        assert.deepEqual(a.body.items.map(node => node.id), b.body.items.map(node => node.id));
-        assert.equal(await mediaCount(), before + 3);
-        assert.equal((await db.get(`SELECT COUNT(*) AS n FROM Media_Tags mt JOIN Media m ON m.id = mt.mediaID WHERE m.imageHash = ?`, [h(1)])).n, 1);
-    });
-
-    it('works while a manual sync is running', async () => {
-        const [local] = (await request(app).get('/media').expect(200)).body;
+    it('works while a sync is running', async () => {
+        const local = await firstLocal();
         await insertTagLink(db, local.id, 'to push');
         fake.addFile(local.imageHash);
-        fake.addFile(h(1));
         const release = fake.blockNext('addTags');
         await request(app).post('/hydrus/sync').send({ media: [local.id] }).expect(202);
         while (fake.callsTo('addTags').length === 0) {
             await new Promise(resolve => setTimeout(resolve, 5));
         }
-        const pending = search(`domain=${K.myFiles}`).then(res => res);
-        setTimeout(release, 20);
-        const res = await pending;
-        assert.equal(res.status, 200);
-        assert.ok(res.body.items.some(node => node.imageHash === h(1)));
+        const res = await search(`domain=${K.myFiles}`).expect(200);
+        assert.deepEqual(res.body.items.map(node => node.id), [local.id]);
+        release();
         await app.locals.hydrusSync.whenIdle();
         assert.deepEqual(fake.tagsOf(local.imageHash), ['to push'], 'the sync finished too');
     });

@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import request from 'supertest';
-import { createTestApp, createFixtureUsers, FIXTURES_PATH, TEST_ORIGIN } from '../helpers';
+import { createTestApp, createFixtureUsers, FIXTURES_PATH, TEST_ORIGIN, syncHydrus } from '../helpers';
 import { FakeHydrus } from '../helpers/fakeHydrus';
 import { HydrusUnreachableError } from '../../service/hydrusClient';
 
@@ -25,9 +25,10 @@ describe('loaned files and thumbnails', () => {
         await db.close();
     });
 
-    /* Adds a file to the fake and makes its loaned row through a search. */
+    /* Adds a file to the fake, makes its loaned row with a sync and finds it with a search. */
     const loan = async (bytes: Buffer, mime: string): Promise<{ hash: string, node: any }> => {
         const hash = fake.addFileFromBytes(bytes, { mime });
+        await syncHydrus(app);
         const res = await request(app).get('/hydrus/files').expect(200);
         return { hash, node: res.body.items.find(item => item.imageHash === hash) };
     };

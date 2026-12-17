@@ -4,7 +4,7 @@ import {
     getAllTagNames, getTagByName, countMediaForTag, insertTag, renameTag, deleteTag, moveTagLinks,
     getTagIDsForMedia, linkTag, unlinkTag, TagRow,
 } from '../repository/tags';
-import { mediaExists } from '../repository/media';
+import { mediaExists, markTagsEdited } from '../repository/media';
 import { withTransaction } from '../util/transaction';
 import { normalizeTag } from '../util/tags';
 import { renameTagInSavedSearches } from './savedSearchService';
@@ -104,13 +104,19 @@ const removeTag = async (db, rawName: unknown): Promise<void> => {
 
 /**
  * Makes `names` the Media row's complete set of tags: missing tags are created, links not in `names` are removed.
- * Names are normalized and de-duplicated. Throws a 404 if there's no such Media row.
+ * Names are normalized and de-duplicated. A change sets Media.tagsEditedAt. Throws a 404 if there's no such Media row.
  */
 const setMediaTags = async (db, mediaID: number, rawNames: unknown[]): Promise<void> => {
     const names = [...new Set(rawNames.map(normalizeTag))];
     // before the transaction, so a bad name can't leave earlier names created
     names.forEach(assertAllowedTagName);
-    await withTransaction(db, () => setMediaTagsInTransaction(db, mediaID, names));
+    await withTransaction(db, async () => {
+        // an edit to this one item's tags keeps a mirrored row (specs/19-hydrus-mirror). Only here: the sync and the
+        // bulk tag routes also change tags, and neither counts
+        if (await setMediaTagsInTransaction(db, mediaID, names)) {
+            await markTagsEdited(db, mediaID);
+        }
+    });
 }
 
 /**

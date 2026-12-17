@@ -15,10 +15,10 @@ import {
 } from '../repository/savedSearches';
 import { getExistingTagNames } from '../repository/tags';
 import { parseBody } from '../util/body';
-import { parseMediaSearch, parseTagQuery, savedQueryToRaw, serializeMediaSearch } from '../util/queryParams';
+import { parseMediaSearch, parseTagQuery, savedQueryToRaw, storedQueryToRaw, serializeMediaSearch } from '../util/queryParams';
 import { withTransaction } from '../util/transaction';
 import { parseName, parseDescription, parseID } from './collectionService';
-import { searchMediaNodes } from './mediaService';
+import { searchMediaNodes, Page } from './mediaService';
 
 const MAX_REPORTED_BAD_IDS = 20;
 const FIELDS = ['name', 'description', 'query'];
@@ -181,10 +181,11 @@ const deleteSearch = async (db, user: CurrentUser, id: number): Promise<void> =>
 }
 
 /**
- * Runs a saved search as GET /media would. The request's own query parameters are laid over the saved ones: a key on the
- * request replaces the saved key whole (`tags` included), so `?include=user` or `?count=20` apply to this run only.
+ * Runs a saved search as GET /media would, answering one page as { total, items } (specs/19-hydrus-mirror). The
+ * request's own query parameters are laid over the saved ones: a key on the request replaces the saved key whole (`tags`
+ * included), so `?include=user`, `?count=20` or `?offset=100` apply to this run only.
  */
-const runSearch = async (db, user: CurrentUser, id: number, rawQuery: Record<string, unknown>): Promise<MediaNode[]> => {
+const runSearch = async (db, user: CurrentUser, id: number, rawQuery: Record<string, unknown>): Promise<Page<MediaNode>> => {
     return searchMediaNodes(db, user, await mergedSearchQuery(db, user, id, rawQuery));
 }
 
@@ -194,7 +195,7 @@ const runSearch = async (db, user: CurrentUser, id: number, rawQuery: Record<str
  */
 const mergedSearchQuery = async (db, user: CurrentUser, id: number, rawQuery: Record<string, unknown>): Promise<Record<string, unknown>> => {
     const row = await findSearch(db, user, id);
-    return { ...savedQueryToRaw(JSON.parse(row.query)), ...rawQuery };
+    return { ...storedQueryToRaw(JSON.parse(row.query)), ...rawQuery };
 }
 
 /* A stable key for an OR group: its terms in any order give the same key. */

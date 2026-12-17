@@ -11,6 +11,7 @@ export interface HydrusConnectionStatus {
     ratingService: string | null;
     reactionService: string | null;
     importDirectory: string | null; // where bought files go: a directory name from directories.json
+    mirrorDomains: string[] | null; // the file domains the sync mirrors; null for every local file domain
     hasAccessKey: true;
     state: 'connected' | 'unreachable' | 'unauthorized';
     error?: string;
@@ -41,6 +42,8 @@ export interface HydrusSyncTotals {
     hydrusRatingsChanged: number; // rating and reaction values Hydrus took from Mimi
     conflicts: number;
     skippedItems: number;
+    created: number; // loaned rows made for new files in the mirrored domains (specs/19-hydrus-mirror); a dry run counts them
+    pruned: number; // rows removed because they only mirrored Hydrus and their file left the mirror; a dry run counts them
 }
 
 export interface ValueChange<T> {
@@ -79,11 +82,13 @@ export interface HydrusSyncResponse {
     report: HydrusSyncReport | null;
 }
 
-/* GET /hydrus/files: a search of a Hydrus file domain. */
+/*
+ * GET /hydrus/files: a search of a Hydrus file domain, in Hydrus's own terms (specs/19-hydrus-mirror). total is Hydrus's
+ * match count; items are the rows Mimi has for the page, in Hydrus's order; missing counts the page's files with no row.
+ */
 export interface HydrusFileSearch {
     total: number;
-    unsupported: number;
-    deleted: number;
+    missing: number;
     items: MediaNode[];
 }
 

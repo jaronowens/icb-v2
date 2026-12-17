@@ -21,7 +21,7 @@ describe('GET /thumbnails', () => {
     const entryNamed = (name: string) => entries.find(entry => entry.name === name);
     before(async () => {
         ({ app, db, thumbnails } = await createTestApp());
-        entries = (await request(app).get('/media').expect(200)).body;
+        entries = (await request(app).get('/media').expect(200)).body.items;
     });
     after(async () => {
         const leftovers = (await findFiles(thumbnails.dir)).filter(file => file.endsWith('.tmp'));
@@ -138,7 +138,7 @@ describe('GET /thumbnails with a source deleted after sync', () => {
     });
 
     it('answers 404, and writes nothing', async () => {
-        const entry = (await request(app).get('/media').expect(200)).body[0];
+        const entry = (await request(app).get('/media').expect(200)).body.items[0];
         await fs.rm(path.join(dir, 'temp.jpg'));
         const before = thumbnails.stats.generated;
         await request(app).get(thumbnailPath(entry)).expect(404);

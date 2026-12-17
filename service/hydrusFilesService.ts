@@ -13,16 +13,15 @@ import { CurrentUser } from '../entity/user';
 import { MediaNode } from '../entity/mediaNode';
 import {
     HydrusAuthError, HydrusRequestError, HydrusUnreachableError,
-    HydrusClient, HydrusClientFactory, HydrusFileMetadata, HydrusService, FileSort, SERVICE_TYPES, fileFacts, isInLocalDomain,
+    HydrusClient, HydrusClientFactory, HydrusFileMetadata, HydrusService, FileSort, SERVICE_TYPES, isInLocalDomain, fileSighting,
 } from './hydrusClient';
 import { requireConnection, requireLinkedUser, callHydrus, missingPermissions, ACTION_PERMISSIONS } from './hydrusService';
 import { deleteMedia, ThumbnailCache } from './mediaDeletionService';
-import { checkServices, syncNewRowsInTransaction } from './hydrusSync';
+import { checkServices } from './hydrusSync';
 import { getNodesWithIncludes, addLocalFile } from './mediaService';
 import { Directory } from './startupService';
-import { getBlacklistedHashes } from '../repository/deletedMedia';
-import { getMediaByHashes, insertHydrusMedia } from '../repository/media';
-import { upsertHydrusFiles, refreshHydrusFiles, getHydrusFileByHash, getLoanStates, HydrusFileFacts, LoanState } from '../repository/hydrusFiles';
+import { getMediaByHashes, setMediaTypeLocal } from '../repository/media';
+import { recordHydrusFiles, getHydrusFileByHash, getLoanStates, LoanState } from '../repository/hydrusFiles';
 import { parseBody, parseMediaIDList } from '../util/body';
 import { getHydrusConnection } from '../repository/hydrus';
 import { HYDRUS_FILETYPE_TERM } from '../util/fileTypes';
@@ -31,7 +30,7 @@ import { withTransaction } from '../util/transaction';
 import { chunk } from '../util/chunk';
 import type { HydrusFileSearch, HydrusItemStatus } from '../api-types/hydrus';
 
-const SEARCH_KEYS: string[] = ['domain', 'tags', 'sort', 'count', ...INCLUDE_PARAMS];
+const SEARCH_KEYS: string[] = ['domain', 'tags', 'sort', 'count', 'offset', ...INCLUDE_PARAMS];
 const DEFAULT_COUNT: number = 100;
 const MAX_COUNT: number = 500;
 const MAX_TERMS: number = 100;
@@ -39,7 +38,7 @@ const MAX_TERMS: number = 100;
 const METADATA_CHUNK: number = 100;
 const SORTS: FileSort[] = ['imported', 'random'];
 
-type SearchQuery = { domain: string, tags: string[], sort: FileSort, count: number, includes: Record<string, unknown> };
+type SearchQuery = { domain: string, tags: string[], sort: FileSort, count: number, offset: number, includes: Record<string, unknown> };
 /* GET /hydrus/files: a wire type, in api-types/hydrus.ts. */
 type SearchResult = HydrusFileSearch;
 
@@ -72,15 +71,22 @@ const parseSearchQuery = (raw: Record<string, unknown>): SearchQuery => {
             throw createError(400, `count must be a whole number from 1 to ${MAX_COUNT}`);
         }
     }
+    let offset = 0;
+    if (raw.offset !== undefined) {
+        offset = /^\d+$/.test(raw.offset as string) ? Number(raw.offset) : NaN;
+        if (!Number.isSafeInteger(offset)) {
+            throw createError(400, 'offset must be a whole number');
+        }
+    }
     const includes: Record<string, unknown> = {};
     for (const key of INCLUDE_PARAMS) {
         if (raw[key] !== undefined) {
             includes[key] = raw[key];
         }
     }
-    // checked now, so a bad include fails before the search makes any rows
+    // checked now, so a bad include fails before Hydrus is asked anything
     parseMediaSearch(includes, { allowIncludes: true });
-    return { domain: (raw.domain as string) ?? 'all', tags, sort, count, includes };
+    return { domain: (raw.domain as string) ?? 'all', tags, sort, count, offset, includes };
 }
 
 /* The keys of Hydrus's local file domains (type 2). */
@@ -110,8 +116,10 @@ const readMetadata = async (client: HydrusClient, hashes: string[]): Promise<Map
 }
 
 /**
- * GET /hydrus/files: searches Hydrus and answers with media nodes, making a loaned row (and its first sync) for each new
- * hash (specs/18-hydrus-loaned-media, "Search"). Existing rows, local ones included, are reused and not synced.
+ * GET /hydrus/files: searches Hydrus in its own language and answers with the nodes of the rows Mimi already has for the
+ * page of matches from `offset` (specs/19-hydrus-mirror). It makes no rows and runs no sync: rows come from the sync's
+ * mirror. `missing` counts the hashes on the page with no row (outside the mirror, deleted in Mimi, or new since the last
+ * sync).
  */
 const searchHydrusFiles = async (db, factory: HydrusClientFactory, user: CurrentUser, rawQuery: Record<string, unknown>): Promise<SearchResult> => {
     const query = parseSearchQuery(rawQuery);
@@ -132,56 +140,11 @@ const searchHydrusFiles = async (db, factory: HydrusClientFactory, user: Current
     // Hydrus finds nothing for an empty search, and leaves out the types Mimi can't use with the filetype term
     const tags = [...(query.tags.length > 0 ? query.tags : ['system:everything']), HYDRUS_FILETYPE_TERM];
     const found = await callHydrus(() => client.searchFiles({ tags, fileServiceKey, sort: query.sort }));
-    const page = [...new Set(found.slice(0, query.count).map(hash => hash.toLowerCase()))];
-
-    const blacklisted = await getBlacklistedHashes(db, page);
-    let deleted = blacklisted.size;
-    const metadata = await readMetadata(client, page.filter(hash => !blacklisted.has(hash)));
-    const facts = new Map<string, HydrusFileFacts>();
-    let unsupported = 0;
-    for (const hash of page) {
-        if (blacklisted.has(hash)) {
-            continue;
-        }
-        const meta = metadata.get(hash);
-        const fileFact = fileFacts(meta);
-        if (fileFact && isInLocalDomain(meta, localDomains)) {
-            facts.set(hash, fileFact);
-        } else {
-            // an unsupported type the filter let through, or a file that left Hydrus since the search
-            unsupported++;
-        }
-    }
-
-    const ids = await withTransaction(db, async () => {
-        // checked again inside the lock: a hash deleted since the first check gets no row
-        const deletedSince = await getBlacklistedHashes(db, [...facts.keys()]);
-        deleted += deletedSince.size;
-        const usable = [...facts.keys()].filter(hash => !deletedSince.has(hash));
-        const existing = await getMediaByHashes(db, usable);
-        const idByHash = new Map<string, number>();
-        const created: { id: number, imageHash: string }[] = [];
-        for (const hash of usable) {
-            let id = existing.get(hash)?.id;
-            if (id === undefined) {
-                id = await insertHydrusMedia(db, hash);
-                created.push({ id, imageHash: hash });
-            }
-            idByHash.set(hash, id);
-        }
-        const seenAt = Date.now();
-        // usable comes from facts' keys, and the loop above gave each of them an ID
-        await upsertHydrusFiles(db, usable.map(hash => ({ mediaID: idByHash.get(hash)!, ...facts.get(hash)!, inHydrus: true, seenAt })));
-        if (created.length > 0) {
-            // new rows have nothing in Mimi yet, so their first sync only copies Hydrus's tags and ratings in
-            await syncNewRowsInTransaction(db, client, connection, localDomains, created, metadata);
-        }
-        return usable.map(hash => idByHash.get(hash)!);
-    });
-
-    // built after the commit, so include=rank sees the tags the first syncs brought in
+    const page = [...new Set(found.slice(query.offset, query.offset + query.count).map(hash => hash.toLowerCase()))];
+    const rows = await getMediaByHashes(db, page);
+    const ids = page.flatMap(hash => rows.get(hash)?.id ?? []);
     const items = await getNodesWithIncludes(db, user, ids, query.includes);
-    return { total: found.length, unsupported, deleted, items };
+    return { total: found.length, missing: page.length - ids.length, items };
 }
 
 /* How long a thumbnail's file download may take in all, headers and body: it's an image, read whole into memory. */
@@ -227,10 +190,13 @@ const hydrusThumbnailLoader = async (db, factory: HydrusClientFactory, row: { is
     if (!connection) {
         return null;
     }
-    return async () => {
-        const res = await factory(connection).getFile(hash, { signal: AbortSignal.timeout(THUMBNAIL_DOWNLOAD_TIMEOUT_MS) });
-        return Buffer.from(await res.arrayBuffer());
-    };
+    return hydrusFileLoader(factory(connection), hash);
+}
+
+/* Reads a whole file from Hydrus for a thumbnail, giving up after THUMBNAIL_DOWNLOAD_TIMEOUT_MS. */
+const hydrusFileLoader = (client: HydrusClient, hash: string) => async (): Promise<Buffer> => {
+    const res = await client.getFile(hash, { signal: AbortSignal.timeout(THUMBNAIL_DOWNLOAD_TIMEOUT_MS) });
+    return Buffer.from(await res.arrayBuffer());
 }
 
 /* Most IDs one buy takes: it runs while the request waits. */
@@ -333,6 +299,8 @@ const buyOne = async (db, client: HydrusClient, directories: Directory[], direct
         if (result.id !== id) {
             return { id, status: 'failed', reason: `A different file is already at ${final}` };
         }
+        // a bought row is one Mimi keeps: the mirror never prunes it, even if its file goes missing from disk later
+        await withTransaction(db, () => setMediaTypeLocal(db, id));
         return { id, status: 'bought' };
     } catch (err) {
         return { id, status: 'failed', reason: (err as Error)?.message ?? String(err) };
@@ -391,13 +359,11 @@ const actionClient = async (db, factory: HydrusClientFactory, user: CurrentUser)
     return { connection, client };
 }
 
-/* Stores what a fresh metadata read says about each row that has a HydrusFiles row. */
+/* Stores what a fresh metadata read says about each row: its HydrusFiles row and its domains (recordHydrusFiles). */
 const refreshFromMetadata = async (db, states: LoanState[], metadata: Map<string, HydrusFileMetadata>, localDomains: Set<string>): Promise<void> => {
     const seenAt = Date.now();
-    await withTransaction(db, () => refreshHydrusFiles(db, states.map(state => {
-        const meta = metadata.get(state.imageHash);
-        return { mediaID: state.mediaID, facts: fileFacts(meta), inHydrus: isInLocalDomain(meta, localDomains), seenAt };
-    })));
+    await withTransaction(db, () => recordHydrusFiles(db, states.map(state =>
+        fileSighting(state.mediaID, metadata.get(state.imageHash), localDomains, seenAt))));
 }
 
 /* A list of local file domain keys from a body field, or [] if it's left out. 400 for anything that isn't one. */
@@ -554,4 +520,4 @@ const trashMedia = async (db, factory: HydrusClientFactory, thumbnails: Thumbnai
     return { results: resultsInOrder(ids, status) };
 }
 
-export { changeDomains, trashMedia, MAX_ACTION_BATCH, DEFAULT_TRASH_REASON, buyMedia, isLoaned, ItemStatus, MAX_BUY_BATCH, DOWNLOAD_SUFFIX, openHydrusFile, hydrusThumbnailLoader, searchHydrusFiles, parseSearchQuery, localDomainKeys, readServices, readMetadata, METADATA_CHUNK };
+export { changeDomains, trashMedia, MAX_ACTION_BATCH, DEFAULT_TRASH_REASON, buyMedia, isLoaned, ItemStatus, MAX_BUY_BATCH, DOWNLOAD_SUFFIX, openHydrusFile, hydrusThumbnailLoader, hydrusFileLoader, searchHydrusFiles, parseSearchQuery, localDomainKeys, readServices, readMetadata, METADATA_CHUNK };

@@ -14,7 +14,7 @@ describe('/user/apps and /apps in single-user mode', () => {
     let app, db, media: any[];
     before(async () => {
         ({ app, db } = await createTestApp());
-        media = (await request(app).get('/media').expect(200)).body;
+        media = (await request(app).get('/media').expect(200)).body.items;
     });
     after(async () => { await db.close(); });
 
@@ -547,7 +547,7 @@ describe('/user/apps and /apps in multi-user mode', () => {
             const id = ids[12];
             await patch('/apps/flavour/media', U1, [{ mediaID: id, set: { mine: true } }]).expect(200);
             await patch('/apps/flavour/media', U2, [{ mediaID: id, set: { theirs: true } }]).expect(200);
-            const entry = (await get('/media?apps=flavour', U1).expect(200)).body.find(item => item.id === id);
+            const entry = (await get('/media?apps=flavour', U1).expect(200)).body.items.find(item => item.id === id);
             assert.deepEqual(entry.apps, { flavour: { mine: true } });
         });
     });

@@ -13,6 +13,7 @@ import { startup } from '../service/startupService';
 import { createPerceptualHashJob, workerCountFromEnv } from '../service/perceptualHashService';
 import { createThumbnailService } from '../service/thumbnailService';
 import { createThumbnailJob } from '../service/thumbnailJob';
+import { createHydrusClient } from '../service/hydrusClient';
 import directories from '../directories.json';
 
 const debug = createDebug('mimi-api:server');
@@ -48,7 +49,7 @@ ready.catch(err => {
  */
 
 const thumbnails = createThumbnailService({ dir: process.env.THUMBNAIL_DIR || './db/thumbnails' });
-const thumbnailJob = createThumbnailJob(dbConnection, thumbnails);
+const thumbnailJob = createThumbnailJob(dbConnection, thumbnails, { hydrusClientFactory: settings => createHydrusClient(settings) });
 const perceptualHashing = createPerceptualHashJob(dbConnection, {
   workers: workerCountFromEnv(),
   onIdle: () => thumbnailJob.trigger(),

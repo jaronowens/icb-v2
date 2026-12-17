@@ -20,7 +20,7 @@ describe('error responses', () => {
             console.error = consoleError;
         }
         await request(app).get('/status').expect(200, { database: 'ready', perceptualHashing: { state: 'idle', done: 0, total: 0 }, thumbnails: { state: 'idle', done: 0, total: 0 }, hydrusSync: { state: 'idle', done: 0, total: 0 } });
-        await request(app).get('/media/unmounted').expect(200, []);
+        await request(app).get('/media/unmounted').expect(200, { total: 0, items: [] });
     });
 
     it('answers unknown API paths with a 404 JSON error', async () => {

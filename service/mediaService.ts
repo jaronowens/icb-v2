@@ -1,18 +1,19 @@
 import * as path from 'node:path';
 import { stat } from 'node:fs/promises';
 import createError from 'http-errors';
-import { MediaNode, MediaFile, MediaDetail, UnmountedMediaNode } from "../entity/mediaNode";
+import { MediaNode, MediaFile, MediaDetail, MediaPage, UnmountedMediaNode } from "../entity/mediaNode";
 import { localFileNode } from "../entity/localFileNode";
-import { getMedia, getMediaById, getMediaRowsByIds, getUnmountedMedia, getMediaByHash, insertMedia, mountMedia } from "../repository/media";
+import { getMedia, countMedia, getMediaById, getMediaRowsByIds, getUnmountedMedia, countUnmountedMedia, getMediaByHash, insertMedia, mountMedia } from "../repository/media";
 import { insertLocalNodes, getLocalNodesForMedia, getLocalNodeBySource, linkLocalNode } from "../repository/local";
 import { getHydrusSyncedAt } from "../repository/hydrus";
+import { getHydrusFilesForMedia } from "../repository/hydrusFiles";
 import { initializeLocalNode } from "./localFileService";
 import { inspectFile } from "./fileCheck";
 import { isValidFile, getFileExtension } from "../util/fileTypes";
 import { absoluteURL } from "../util/requestURL";
 import { hashLocalNodes } from "./hashService";
 import { withTransaction } from "../util/transaction";
-import { parseJsonStringArray, parseMediaSearch, INCLUDE_PARAMS } from "../util/queryParams";
+import { parseJsonStringArray, parseMediaSearch, INCLUDE_PARAMS, DEFAULT_COUNT } from "../util/queryParams";
 import { setMediaTags } from "./tagService";
 import { Directory } from "./startupService";
 import { previewURL } from "./thumbnailSettings";
@@ -71,29 +72,35 @@ const attachApps = async (db, user: CurrentUser, nodes: { id: number, apps?: Rec
     }
 }
 
+/* One page of a list (specs/19-hydrus-mirror). */
+type Page<T> = MediaPage<T>;
+
 /**
- * GET /media: the mounted media matching the query parameters in `rawQuery` (see parseMediaSearch), in the order of
- * `sort` (id by default). `include=user` adds the caller's rating, reaction, views, chances and picks to each node,
- * `include=rank` their rank score, and `apps=` their app data. `sort=rank` and `include=rank` first rebuild the
- * caller's tag affinities if they're stale. Throws a 400 for a malformed query, and a 404 for a hash that no mounted Media row has.
- * A hash that exists but is ruled out by another filter gives [].
+ * GET /media: the media with a file (local, or loaned from Hydrus while a connection exists; specs/19-hydrus-mirror)
+ * matching the query parameters in `rawQuery` (see parseMediaSearch), in the order of `sort` (id by default), as one page:
+ * `count` items (100 by default) from `offset`, with `total` counting every match. `include=user` adds the caller's
+ * rating, reaction, views, chances and picks to each node, `include=rank` their rank score, and `apps=` their app data.
+ * `sort=rank` and `include=rank` first rebuild the caller's tag affinities if they're stale. Throws a 400 for a malformed
+ * query, and a 404 for a hash that no Media row with a file has. A hash that exists but is ruled out by another filter
+ * gives no items. Never calls Hydrus.
  */
-const searchMediaNodes = async (db, user: CurrentUser, rawQuery: Record<string, unknown>): Promise<MediaNode[]> => {
-    const { search, includes } = parseMediaSearch(rawQuery, { allowIncludes: true });
+const searchMediaNodes = async (db, user: CurrentUser, rawQuery: Record<string, unknown>): Promise<Page<MediaNode>> => {
+    const { search, includes, offset } = parseMediaSearch(rawQuery, { allowIncludes: true });
+    search.count ??= DEFAULT_COUNT;
     if (includes.rank || search.sort === 'rank') {
         await ensureFresh(db, user);
     }
-    const rows = await getMedia(db, search, user.id, includes.user, includes.rank);
-    if (search.hash !== undefined && rows.length === 0) {
-        const media = await getMediaByHash(db, search.hash);
-        if (!media || !media.isMounted) {
-            throw createError(404, `No mounted media with hash ${search.hash}`);
-        }
-        return [];
+    const hydrusActive = await isHydrusActive(db);
+    const options = { userID: user.id, withUserColumns: includes.user, withRank: includes.rank, hydrusActive, offset };
+    const rows = await getMedia(db, search, options);
+    const total = rows.length < search.count && (rows.length > 0 || offset === 0)
+        ? offset + rows.length
+        : await countMedia(db, search, options);
+    if (search.hash !== undefined && total === 0 && !(await hasFile(db, search.hash, hydrusActive))) {
+        throw createError(404, `No media with a file has hash ${search.hash}`);
     }
-    // every row here is mounted, so Hydrus never comes into it
     const nodes = rows.map(row => {
-        const node = toNode(row, false);
+        const node = toNode(row, hydrusActive);
         if (includes.user) {
             node.user = { rating: row.userRating, reaction: row.userReaction, views: row.userViews, chances: row.userChances,
                 picks: row.userPicks };
@@ -106,7 +113,19 @@ const searchMediaNodes = async (db, user: CurrentUser, rawQuery: Record<string, 
     if (includes.apps !== null) {
         await attachApps(db, user, nodes, includes.apps);
     }
-    return nodes;
+    return { total, items: nodes };
+}
+
+/* Whether the Media row with `hash` has a file under the file-source rule: mounted, or in Hydrus with a connection. */
+const hasFile = async (db, hash: string, hydrusActive: boolean): Promise<boolean> => {
+    const media = await getMediaByHash(db, hash);
+    if (!media) {
+        return false;
+    }
+    if (media.isMounted) {
+        return true;
+    }
+    return hydrusActive && (await getHydrusFilesForMedia(db, [media.id])).get(media.id)?.inHydrus === true;
 }
 
 /**
@@ -207,10 +226,20 @@ const getNodesWithIncludes = async (db, user: CurrentUser, ids: number[], rawInc
     return nodes;
 }
 
-const getUnmountedMediaNodes = async (db): Promise<UnmountedMediaNode[]> => {
-    const rows = await getUnmountedMedia(db);
+/*
+ * GET /media/unmounted: one page of the unmounted media, by id. Takes only `count` (100 by default, at most 500) and
+ * `offset`; anything else is a 400 (specs/19-hydrus-mirror).
+ */
+const getUnmountedMediaNodes = async (db, rawQuery: Record<string, unknown> = {}): Promise<Page<UnmountedMediaNode>> => {
+    for (const key of Object.keys(rawQuery)) {
+        if (!['count', 'offset'].includes(key)) {
+            throw createError(400, `Unknown parameter: ${key}. Allowed: count, offset`);
+        }
+    }
+    const { search, offset } = parseMediaSearch(rawQuery, { allowIncludes: true });
+    const rows = await getUnmountedMedia(db, { count: search.count ?? DEFAULT_COUNT, offset });
     // none of these rows has a file anywhere, so the rule always gives nothing
-    return rows.map(row => ({ ...toNode(row, false), isMounted: false }));
+    return { total: await countUnmountedMedia(db), items: rows.map(row => ({ ...toNode(row, false), isMounted: false })) };
 }
 
 /* Windows paths are case-insensitive, so compare them that way there. */
@@ -340,4 +369,4 @@ const updateMediaTags = async (db, id: number, rawTags: unknown): Promise<MediaD
     return detail;
 }
 
-export { AddLocalFileResult, searchMediaNodes, getMediaNodesByIds, getNodesWithIncludes, getMediaDetail, getUnmountedMediaNodes, addLocalFile, updateMediaTags };
+export { AddLocalFileResult, Page, searchMediaNodes, getMediaNodesByIds, getNodesWithIncludes, getMediaDetail, getUnmountedMediaNodes, addLocalFile, updateMediaTags };

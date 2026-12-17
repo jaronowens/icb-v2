@@ -15,6 +15,9 @@ interface HydrusConnection {
     // where bought files go (specs/18-hydrus-loaned-media): a directory name from directories.json. Missing on
     // connections saved before it existed, which reads the same as null
     importDirectory?: string | null;
+    // the Hydrus local file domains the sync mirrors (specs/19-hydrus-mirror). null, or missing on connections saved
+    // before it existed, means every local file domain, worked out at each sync. [] mirrors nothing and prunes nothing
+    mirrorDomains?: string[] | null;
 }
 
 type Reaction = 'like' | 'dislike';

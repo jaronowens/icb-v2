@@ -7,6 +7,9 @@ import { PERCEPTUAL_TYPES } from '../../service/perceptualHashSettings';
 import { createThumbnailService, ThumbnailService } from '../../service/thumbnailService';
 import { createThumbnailJob, ThumbnailJob } from '../../service/thumbnailJob';
 import { THUMBNAIL_SIZE, THUMBNAIL_TYPES } from '../../service/thumbnailSettings';
+import { FakeHydrus } from '../helpers/fakeHydrus';
+import { syncHydrus } from '../helpers';
+import sharp from 'sharp';
 
 const exists = (file: string): Promise<boolean> => fs.stat(file).then(() => true, () => false);
 const hexOf = (imageHash: string): string => imageHash;
@@ -233,5 +236,81 @@ describe('thumbnail job failures', () => {
         } finally {
             await db.close();
         }
+    });
+});
+
+/* Loaned images (specs/19-hydrus-mirror): the job downloads them from Hydrus while a connection exists. */
+describe('thumbnail job and loaned images', () => {
+    let app, db, thumbnails: ThumbnailService, job: ThumbnailJob, fake: FakeHydrus;
+    const image = (shade: number) => sharp({ create: { width: 40, height: 30, channels: 3, background: { r: shade, g: 90, b: 160 } } }).png().toBuffer();
+    const made = (hash: string) => exists(thumbnails.pathFor(hash, THUMBNAIL_SIZE));
+    const downloads = (hash: string) => fake.callsTo('getFile').filter(call => call.args[0] === hash).length;
+
+    beforeEach(async () => {
+        fake = new FakeHydrus();
+        ({ app, db, thumbnails, thumbnailJob: job } = await createTestApp({
+            hydrus: fake,
+            sync: false,
+            thumbnailJob: (db, thumbnails) => createThumbnailJob(db, thumbnails, { hydrusClientFactory: () => fake.client() }),
+        }));
+    });
+    afterEach(async () => {
+        await app.locals.hydrusSync.whenIdle();
+        await job.whenIdle();
+        await db.close();
+    });
+
+    it('makes them after a sync, skips videos, and skips an undecodable one until restart', async () => {
+        const good = fake.addFileFromBytes(await image(10), { mime: 'image/png' });
+        const broken = fake.addFileFromBytes(Buffer.from('not an image at all'), { mime: 'image/jpeg' });
+        const video = fake.addFileFromBytes(Buffer.from('a video'), { mime: 'video/mp4', width: null, height: null });
+        await request(app).put('/hydrus').send({ accessKey: 'ab'.repeat(32) }).expect(201);
+        await syncHydrus(app);   // the sync triggers the job when it finishes
+        await job.whenIdle();
+
+        assert.ok(await made(good));
+        assert.ok(!(await made(broken)));
+        assert.equal(downloads(broken), 1);
+        assert.equal(downloads(video), 0, 'no thumbnails for videos');
+        assert.equal(downloads(good), 1);
+
+        // a later pass neither downloads the made one nor the undecodable one again
+        job.trigger();
+        await job.whenIdle();
+        assert.equal(downloads(good), 1);
+        assert.equal(downloads(broken), 1);
+    });
+
+    it('leaves a loaned image whose download fails for the next pass', async () => {
+        const hash = fake.addFileFromBytes(await image(20), { mime: 'image/png' });
+        await request(app).put('/hydrus').send({ accessKey: 'ab'.repeat(32) }).expect(201);
+        fake.failNext('getFile', new Error('Hydrus went away'));
+        await syncHydrus(app);
+        await job.whenIdle();
+        assert.ok(!(await made(hash)));
+
+        job.trigger();
+        await job.whenIdle();
+        assert.ok(await made(hash));
+    });
+
+    it('covers no loaned images without a connection, or without a client factory', async () => {
+        const hash = fake.addFileFromBytes(await image(30), { mime: 'image/png' });
+        await request(app).put('/hydrus').send({ accessKey: 'ab'.repeat(32) }).expect(201);
+        await request(app).post('/hydrus/sync').send({ dryRun: false }).expect(202);
+        await app.locals.hydrusSync.whenIdle();
+        await job.whenIdle();
+        await fs.rm(thumbnails.pathFor(hash, THUMBNAIL_SIZE), { force: true });
+        await request(app).delete('/hydrus').expect(204);
+        job.trigger();
+        await job.whenIdle();
+        assert.ok(!(await made(hash)));
+
+        await request(app).put('/hydrus').send({ accessKey: 'ab'.repeat(32) }).expect(201);
+        const localOnly = createThumbnailJob(db, thumbnails);
+        localOnly.trigger();
+        await localOnly.whenIdle();
+        assert.ok(!(await made(hash)));
+        assert.equal(localOnly.status().total, 0);
     });
 });

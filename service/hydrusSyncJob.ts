@@ -4,6 +4,16 @@ import { HydrusClient } from './hydrusClient';
 import { IDLE_STATUS, JobStatus } from './jobStatus';
 import { runSync, newReport, SyncReport, SyncOptions } from './hydrusSync';
 
+/*
+ * What the job needs from outside (specs/19-hydrus-mirror). `thumbnails` removes the thumbnails of rows a sync prunes.
+ * `onFinish` runs after a sync that wasn't a dry run and didn't fail: the app starts the thumbnail job, which makes
+ * thumbnails for the new loaned images.
+ */
+type HydrusSyncJobOptions = {
+    thumbnails?: { remove(hex: string): Promise<void>, allow(hex: string): void } | null;
+    onFinish?: () => void;
+};
+
 /* The background Hydrus sync (specs/16-hydrus-integration). One runs at a time; only the last report is kept, in memory. */
 interface HydrusSyncJob {
     /* Starts a sync and returns at once. Throws a 409 if one is already running. */
@@ -16,7 +26,7 @@ interface HydrusSyncJob {
 }
 
 /* `db` may be the connection or the promise for one. */
-const createHydrusSyncJob = (db): HydrusSyncJob => {
+const createHydrusSyncJob = (db, { thumbnails = null, onFinish }: HydrusSyncJobOptions = {}): HydrusSyncJob => {
     let status: JobStatus = { ...IDLE_STATUS };
     let report: SyncReport | null = null;
     let running: Promise<void> | null = null;
@@ -32,9 +42,20 @@ const createHydrusSyncJob = (db): HydrusSyncJob => {
             try {
                 await runSync(await db, client, connection, options, current, (done, total) => {
                     status = { state: 'running', done, total };
+                }, {
+                    // a pruned row isn't blacklisted: if its file comes back, its new row may make thumbnails again
+                    pruned: async (hashes) => {
+                        for (const hex of hashes) {
+                            await thumbnails?.remove(hex);
+                            thumbnails?.allow(hex);
+                        }
+                    },
                 });
                 current.state = 'done';
                 status = { ...status, state: 'idle' };
+                if (!options.dryRun) {
+                    onFinish?.();
+                }
             } catch (err) {
                 console.error('Hydrus sync failed:', err);
                 current.state = 'failed';
@@ -59,4 +80,4 @@ const createHydrusSyncJob = (db): HydrusSyncJob => {
     };
 }
 
-export { createHydrusSyncJob, HydrusSyncJob };
+export { createHydrusSyncJob, HydrusSyncJob, HydrusSyncJobOptions };

@@ -33,7 +33,7 @@ describe('/collection in single-user mode', () => {
 
     it('works without a token, as the default user', async () => {
         await request(app).get('/collection').expect(200, []);
-        const media = (await request(app).get('/media').expect(200)).body;
+        const media = (await request(app).get('/media').expect(200)).body.items;
         const created = await request(app).post('/collection').send({ name: 'Mine', media: [media[0].id] })
             .expect(201).expect('Location', /^\/collection\/\d+$/);
         assert.deepEqual(created.body.owner, { username: 'default', displayName: 'Default User' });
@@ -75,7 +75,7 @@ describe('/collection in multi-user mode', () => {
             tokens[username] = await loginAs(app, username);
         }
         const res = await request(app).get('/media').set('Authorization', bearer(tokens[FIXTURE_USERS[0].username])).expect(200);
-        mediaIDs = Object.fromEntries(res.body.map(entry => [entry.name, entry.id]));
+        mediaIDs = Object.fromEntries(res.body.items.map(entry => [entry.name, entry.id]));
         // scene-a.png and its copy are one Media row; GET /media lists it under one of the two names
         mediaIDs['scene-a.png'] = mediaIDs['scene-a.png'] ?? mediaIDs['scene-a-copy.png'];
     });
@@ -163,7 +163,7 @@ describe('/collection in multi-user mode', () => {
             assert.equal(res.body.mediaCount, 4);
             assert.deepEqual(res.body.media.map(node => node.id), order);
             // the nodes are the same ones GET /media returns
-            const all = (await request(app).get('/media').set('Authorization', bearer(token)).expect(200)).body;
+            const all = (await request(app).get('/media').set('Authorization', bearer(token)).expect(200)).body.items;
             for (const node of res.body.media) {
                 assert.deepEqual(node, all.find(entry => entry.id === node.id));
             }

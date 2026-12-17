@@ -59,7 +59,7 @@ describe('the blacklist at startup', () => {
     });
 
     it('leaves it out of GET /media, and a sync again changes nothing', async () => {
-        const names = (await request(app).get('/media').expect(200)).body.map(entry => entry.name);
+        const names = (await request(app).get('/media').expect(200)).body.items.map(entry => entry.name);
         assert.deepEqual(names, ['checker-b.jpg']);
         const before = await localRows(db);
         await startup(db, directories);
@@ -222,7 +222,7 @@ describe('the media deletion routes', () => {
     });
 
     it('removes the item from GET /media, GET /media/:id and its collection, and every user\'s data', async () => {
-        const list = (await request(app).get('/media').set(as('lenny_face')).expect(200)).body;
+        const list = (await request(app).get('/media').set(as('lenny_face')).expect(200)).body.items;
         assert.equal(list.some(entry => entry.imageHash === scene.imageHash), false);
         await request(app).get(`/media/${scene.id}`).set(as('lenny_face')).expect(404);
 
@@ -321,7 +321,7 @@ describe('the spec\'s worked example: a local file', () => {
     });
 
     it('deletes, survives a restart, lists, and restores with a new row and no tags', async () => {
-        const blurry = (await request(app).get('/media?name=blurry').expect(200)).body[0];
+        const blurry = (await request(app).get('/media?name=blurry').expect(200)).body.items[0];
         await request(app).put(`/media/${blurry.id}?tags=${encodeURIComponent(JSON.stringify(['cat', 'blurry']))}`).expect(200);
         await request(app).patch('/user/media').send([{ mediaID: blurry.id, rating: 2 }]).expect(200);
         await request(app).get(new URL(blurry.previewURL).pathname).expect(200);
@@ -333,7 +333,7 @@ describe('the spec\'s worked example: a local file', () => {
         // 2: the file is still there. The next startup indexes it, and makes no row
         await fs.stat(path.join(tmp, 'blurry.jpg'));
         await startup(db, directories);
-        assert.deepEqual((await request(app).get('/media').expect(200)).body.map(entry => entry.name), ['gradient-c.jpeg']);
+        assert.deepEqual((await request(app).get('/media').expect(200)).body.items.map(entry => entry.name), ['gradient-c.jpeg']);
         assert.equal((await db.get("SELECT mediaID FROM Local WHERE name = 'blurry.jpg'")).mediaID, null);
 
         // 3: the deleted list identifies it
@@ -354,7 +354,7 @@ describe('the spec\'s worked example: a local file', () => {
 
         // and it stays after another restart
         await startup(db, directories);
-        assert.deepEqual((await request(app).get('/media').expect(200)).body.map(entry => entry.id).sort((a, b) => a - b),
+        assert.deepEqual((await request(app).get('/media').expect(200)).body.items.map(entry => entry.id).sort((a, b) => a - b),
             [restored.mediaID, (await db.get("SELECT mediaID FROM Local WHERE name = 'gradient-c.jpeg'")).mediaID].sort((a, b) => a - b));
         assert.deepEqual(await db.all('PRAGMA foreign_key_check'), []);
     });
